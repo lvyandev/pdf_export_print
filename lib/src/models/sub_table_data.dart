@@ -98,10 +98,10 @@ class SubTableData extends ModuleDescriptor {
                     rawValue['url']?.toString() ??
                     '',
                 altText: rawValue['altText']?.toString(),
-                maxHeight: rawValue['maxHeight'] as double?,
+                maxHeight: (rawValue['maxHeight'] as num?)?.toDouble(),
               ),
-              widthPercent: rawValue['widthPercent'] as double?,
-              sort: rawValue['sort'] as int? ?? 0,
+              widthPercent: (rawValue['widthPercent'] as num?)?.toDouble(),
+              sort: (rawValue['sort'] as num?)?.toInt() ?? 0,
             );
           } else {
             // 复杂文本对象
@@ -109,8 +109,8 @@ class SubTableData extends ModuleDescriptor {
               label: header,
               value: displayValue,
               content: TextContent(displayValue),
-              widthPercent: rawValue['widthPercent'] as double?,
-              sort: rawValue['sort'] as int? ?? 0,
+              widthPercent: (rawValue['widthPercent'] as num?)?.toDouble(),
+              sort: (rawValue['sort'] as num?)?.toInt() ?? 0,
             );
           }
         } else {

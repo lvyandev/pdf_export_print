@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.1.1] - 2026-12-14
+
+### 🐛 修复与增强
+- **PDF 主题字体与标题/水印回退**：`TitleModule`、`SubTableModule`、`CommonTableWidget`、`CustomTableLayout`、`CellRenderer` 与 `PDFPrintBuilder` 水印统一优先使用配置的 `theme.titleFont` / `theme.boldFont` / `theme.defaultFont` / `config.font`，并回退到 `DefaultTheme`。
+- **SVG 与图片渲染增强**：`ImageCellRenderer` 新增 `.svg`/XML 内容自动识别并以 `pw.SvgImage` 渲染，统一套用最大高度与对齐约束；`LogoModule` 远端拉图增加 5 秒超时保护。
+- **表格布局与数据适配器修复**：
+  - `PDFPrintBuilder` 分离追踪手动 `addModule` 注册项，修复多次调用 `build()` 重复叠加模块并同步维护 `removeModule`/`clearModules`/`replaceModule`/`reset`。
+  - `CustomTableLayout` 消除 `availableWidth` 对左右边距的重复扣减并添加 `1.0` 除零下限保护。
+  - `CommonTableWidget` 修复未设列宽时 `defaultColumnWidths` 被空列表覆盖及重复表头列名在排序映射时互相覆盖的问题。
+  - `TypeSafeDataAdapter` 与 `LogoData`/`MainTableData`/`SubTableData` 兼容 JSON `int` 作为 `double`/`int` 字段的 `num` 解析。
+- 新增 `flutter_test` 依赖与 `test/pdf_export_fixes_regression_test.dart` 回归单测。
+
 ## [0.1.0] - 2025-07-19
 
 ### ✨ 新增功能

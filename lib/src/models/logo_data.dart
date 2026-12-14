@@ -26,8 +26,8 @@ class LogoData extends ModuleDescriptor {
   factory LogoData.fromMap(Map<String, dynamic> map, {String? moduleId}) {
     return LogoData(
       logoUrl: map['logoUrl'] as String? ?? '',
-      width: map['width'] as double?,
-      height: map['height'] as double?,
+      width: (map['width'] as num?)?.toDouble(),
+      height: (map['height'] as num?)?.toDouble(),
       moduleId: moduleId,
     );
   }

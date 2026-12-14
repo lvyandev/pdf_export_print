@@ -117,6 +117,7 @@ class TitleModule extends PDFModule {
           color: color,
           fontSize: fontSize,
           font:
+              _config.font ??
               DefaultTheme.getFontByWeight(
                 _getFontWeightValue(_config.fontWeight),
               ) ??

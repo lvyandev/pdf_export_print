@@ -62,15 +62,15 @@ class MainTableData extends ModuleDescriptor {
           (fieldMap) => TableField(
             label: fieldMap['label'] as String? ?? '',
             value: fieldMap['value'] as String? ?? '',
-            widthPercent: fieldMap['widthPercent'] as double?,
-            sort: fieldMap['sort'] as int? ?? 0,
+            widthPercent: (fieldMap['widthPercent'] as num?)?.toDouble(),
+            sort: (fieldMap['sort'] as num?)?.toInt() ?? 0,
           ),
         )
         .toList();
 
     return MainTableData(
       fields: fields,
-      fieldsPerRow: map['fieldsPerRow'] as int?,
+      fieldsPerRow: (map['fieldsPerRow'] as num?)?.toInt(),
       moduleId: moduleId,
       moduleType: moduleType,
     );

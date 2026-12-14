@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdf/pdf.dart';
@@ -50,7 +51,9 @@ class TextCellRenderer implements CellRenderer {
               context.pdfContext.theme.defaultFontSize,
           color:
               context.config.dataColor ?? context.pdfContext.theme.primaryColor,
-          font: DefaultTheme.getFontByWeight(400),
+          font:
+              context.pdfContext.theme.defaultFont ??
+              DefaultTheme.getFontByWeight(400),
         ),
       ),
     );
@@ -73,16 +76,42 @@ class ImageCellRenderer implements CellRenderer {
         return _buildPlaceholder(imageContent, context);
       }
 
+      final double effectiveMaxHeight = imageContent.maxHeight ?? context.maxHeight;
+      final pw.Widget renderedImage = _isSvg(imageContent.imageUrl, imageData)
+          ? pw.SvgImage(
+              svg: utf8.decode(imageData, allowMalformed: true),
+              fit: pw.BoxFit.contain,
+            )
+          : pw.Image(
+              pw.MemoryImage(imageData),
+              fit: pw.BoxFit.contain,
+            );
+
       return pw.Container(
         padding: context.config.cellPadding,
         width: context.availableWidth,
         alignment: context.config.dataAlignment,
-        child: pw.Image(pw.MemoryImage(imageData)),
+        child: pw.ConstrainedBox(
+          constraints: pw.BoxConstraints(maxHeight: effectiveMaxHeight),
+          child: renderedImage,
+        ),
       );
     } catch (e) {
       dev.log('图片渲染失败: ${imageContent.imageUrl} - $e', level: 900);
       return _buildPlaceholder(imageContent, context);
     }
+  }
+
+  bool _isSvg(String url, Uint8List bytes) {
+    final String lowerPath = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
+    if (lowerPath.endsWith('.svg')) {
+      return true;
+    }
+    final String head = utf8
+        .decode(bytes.take(128).toList(), allowMalformed: true)
+        .trimLeft()
+        .toLowerCase();
+    return head.startsWith('<svg') || (head.startsWith('<?xml') && head.contains('<svg'));
   }
 
   /// 加载图片数据（参考LogoModule实现）
@@ -121,7 +150,9 @@ class ImageCellRenderer implements CellRenderer {
               context.config.dataFontSize ??
               context.pdfContext.theme.defaultFontSize,
           color: PdfColors.grey,
-          font: DefaultTheme.getFontByWeight(400),
+          font:
+              context.pdfContext.theme.defaultFont ??
+              DefaultTheme.getFontByWeight(400),
         ),
       ),
     );

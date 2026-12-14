@@ -114,7 +114,7 @@ class CommonTableWidget {
           fontWeight: pw.FontWeight.bold,
           fontSize: _config.headerFontSize ?? context.theme.defaultFontSize,
           color: _config.headerColor ?? context.theme.primaryColor,
-          font: DefaultTheme.getFontByWeight(700),
+          font: context.theme.boldFont ?? DefaultTheme.getFontByWeight(700),
         ),
       ),
     );
@@ -155,7 +155,7 @@ class CommonTableWidget {
         style: pw.TextStyle(
           fontSize: _config.dataFontSize ?? context.theme.defaultFontSize,
           color: _config.dataColor ?? context.theme.primaryColor,
-          font: DefaultTheme.getFontByWeight(400),
+          font: context.theme.defaultFont ?? DefaultTheme.getFontByWeight(400),
         ),
       ),
     );
@@ -195,11 +195,16 @@ class CommonTableWidget {
     return _config.rowHeight ?? 50.0;
   }
 
-  /// 从 TableField 中提取列宽配置
-  List<double> _extractColumnWidthsFromFields(List<List<TableField>> rows) {
-    if (rows.isEmpty) return [];
+  /// 从 TableField 中提取显式列宽配置；若均未设置，返回 null 让 defaultColumnWidths 生效
+  List<double>? _extractColumnWidthsFromFields(List<List<TableField>> rows) {
+    if (rows.isEmpty) return null;
 
     final firstRow = rows.first;
+    final bool hasExplicitWidths = firstRow.any(
+      (field) => field.widthPercent != null,
+    );
+    if (!hasExplicitWidths) return null;
+
     final List<double> widths = [];
 
     for (final field in firstRow) {
@@ -250,19 +255,19 @@ class CommonTableWidget {
       return a.sort!.compareTo(b.sort!);
     });
 
-    // 创建列索引映射
-    final Map<String, int> originalIndexMap = {};
+    // 创建列索引队列映射，兼容重复表头名称而不互相覆盖
+    final Map<String, List<int>> originalIndicesByHeader = {};
     for (int i = 0; i < headers.length; i++) {
-      originalIndexMap[headers[i]] = i;
+      originalIndicesByHeader.putIfAbsent(headers[i], () => []).add(i);
     }
 
     // 生成新的列顺序
     final List<int> newColumnOrder = [];
     final List<String> sortedHeaders = [];
     for (final headerField in sortedHeaderFields) {
-      final originalIndex = originalIndexMap[headerField.value];
-      if (originalIndex != null) {
-        newColumnOrder.add(originalIndex);
+      final queue = originalIndicesByHeader[headerField.value];
+      if (queue != null && queue.isNotEmpty) {
+        newColumnOrder.add(queue.removeAt(0));
         sortedHeaders.add(headerField.label);
       }
     }

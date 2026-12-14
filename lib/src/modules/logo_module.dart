@@ -92,7 +92,9 @@ class LogoModule extends PDFModule {
   /// 从URL加载图片数据
   Future<Uint8List?> _loadImageFromUrl(String url) async {
     try {
-      final response = await http.get(Uri.parse(url));
+      final response = await http
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 5));
       if (response.statusCode == 200) {
         return response.bodyBytes;
       }

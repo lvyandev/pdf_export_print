@@ -114,7 +114,7 @@ class SubTableModule extends PDFModule {
           fontSize: _config.titleFontSize ?? context.theme.titleFontSize,
           fontWeight: pw.FontWeight.bold,
           color: _config.titleColor ?? context.theme.titleColor,
-          font: DefaultTheme.getFontByWeight(700),
+          font: context.theme.titleFont ?? DefaultTheme.getFontByWeight(700),
         ),
       ),
     );

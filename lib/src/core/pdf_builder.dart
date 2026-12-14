@@ -13,6 +13,7 @@ class PDFPrintBuilder {
   PDFConfig? _config;
   DataAdapter? _dataAdapter;
   final List<PDFModule> _modules = [];
+  final List<PDFModule> _manualModules = [];
 
   /// 设置PDF配置
   ///
@@ -43,7 +44,12 @@ class PDFPrintBuilder {
   /// ### 返回值
   /// 返回构建器实例，支持链式调用
   PDFPrintBuilder addModule(PDFModule module) {
-    _modules.add(module);
+    if (!_manualModules.contains(module)) {
+      _manualModules.add(module);
+    }
+    if (!_modules.contains(module)) {
+      _modules.add(module);
+    }
     return this;
   }
 
@@ -88,7 +94,11 @@ class PDFPrintBuilder {
     // 按优先级排序所有描述符（数值越小优先级越高）
     descriptorWithPriorities.sort((a, b) => a.priority.compareTo(b.priority));
 
+    // 每次构建重建有效模块列表，保留调用方手动 addModule 注册且未被适配器覆盖的模块
+    _modules.clear();
+
     // 单循环处理所有排序后的描述符
+    final Set<String> renderedModuleIds = <String>{};
     for (final item in descriptorWithPriorities) {
       final descriptor = item.descriptor;
 
@@ -97,13 +107,32 @@ class PDFPrintBuilder {
         final module = _dataAdapter!.adaptModule(descriptor);
         if (module != null && module.canRender(module.descriptor)) {
           log('开始渲染模块: ${module.descriptor}');
-          addModule(module);
+          _modules.add(module);
+          renderedModuleIds.add(module.descriptor.moduleId);
           final widgets = await module.render(module.descriptor, context);
           allWidgets.addAll(widgets);
         }
       } catch (e) {
         // 记录错误但继续处理其他模块
         log('模块 ${descriptor.moduleId} 渲染失败: $e');
+      }
+    }
+
+    for (final manualModule in _manualModules) {
+      if (renderedModuleIds.contains(manualModule.descriptor.moduleId)) {
+        continue;
+      }
+      try {
+        if (manualModule.canRender(manualModule.descriptor)) {
+          _modules.add(manualModule);
+          final widgets = await manualModule.render(
+            manualModule.descriptor,
+            context,
+          );
+          allWidgets.addAll(widgets);
+        }
+      } catch (e) {
+        log('手动模块 ${manualModule.descriptor.moduleId} 渲染失败: $e');
       }
     }
 
@@ -273,7 +302,9 @@ class PDFPrintBuilder {
       style: pw.TextStyle(
         fontSize: config.fontSize ?? 48,
         color: baseColor,
-        font: config.font,
+        font: config.font ??
+            _config?.theme.defaultFont ??
+            DefaultTheme.getFontByWeight(400),
         fontWeight: config.fontWeight,
       ),
       angle: config.rotation,
@@ -342,6 +373,9 @@ class PDFPrintBuilder {
   /// ### 返回值
   /// 如果成功移除返回true，否则返回false
   bool removeModule(String moduleId) {
+    _manualModules.removeWhere(
+      (module) => module.descriptor.moduleId == moduleId,
+    );
     final index = _modules.indexWhere(
       (module) => module.descriptor.moduleId == moduleId,
     );
@@ -354,6 +388,7 @@ class PDFPrintBuilder {
 
   /// 清空所有模块
   void clearModules() {
+    _manualModules.clear();
     _modules.clear();
   }
 
@@ -391,6 +426,12 @@ class PDFPrintBuilder {
   /// ### 返回值
   /// 如果成功替换返回true，否则返回false
   bool replaceModule(String moduleId, PDFModule newModule) {
+    final manualIndex = _manualModules.indexWhere(
+      (module) => module.descriptor.moduleId == moduleId,
+    );
+    if (manualIndex != -1) {
+      _manualModules[manualIndex] = newModule;
+    }
     final index = _modules.indexWhere(
       (module) => module.descriptor.moduleId == moduleId,
     );
@@ -405,6 +446,7 @@ class PDFPrintBuilder {
   void reset() {
     _config = null;
     _dataAdapter = null;
+    _manualModules.clear();
     _modules.clear();
   }
 }

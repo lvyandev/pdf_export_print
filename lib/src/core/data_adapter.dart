@@ -271,7 +271,7 @@ class TypeSafeDataAdapter extends DataAdapter {
           content: ImageContent(
             imageUrl: imageUrl,
             altText: rawValue['altText']?.toString(),
-            maxHeight: rawValue['maxHeight'] as double?,
+            maxHeight: (rawValue['maxHeight'] as num?)?.toDouble(),
           ),
           widthPercent: widthPercent,
           sort: sort,
@@ -319,8 +319,8 @@ class TypeSafeDataAdapter extends DataAdapter {
     } else if (rawValue is Map<String, dynamic>) {
       // 包含详细配置的Map
       logoUrl = rawValue['logoUrl'] as String? ?? '';
-      width = rawValue['width'] as double?;
-      height = rawValue['height'] as double?;
+      width = (rawValue['width'] as num?)?.toDouble();
+      height = (rawValue['height'] as num?)?.toDouble();
 
       // 如果没有指定尺寸，使用默认值
       width ??= LogoConstants.defaultWidth;

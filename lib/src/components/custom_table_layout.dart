@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdf_export_print/src/configs/configs.dart';
 import 'package:pdf_export_print/src/core/core.dart';
@@ -270,11 +272,8 @@ class CustomTableLayout {
     final baseFontSize = config.labelFontSize ?? context.theme.defaultFontSize;
     double maxHeight = baseFontSize * 1.25; // 调整为1.25，提供适度的最小高度
 
-    // 使用合理的页面宽度计算（基于A4但不硬编码具体数值）
-    final pageWidth =
-        context.availableWidth -
-        context.margins.left -
-        context.margins.right; // A4宽度减去合理边距，避免硬编码具体业务数值
+    // availableWidth 已在 PDFContext 创建时扣除左右边距，直接使用并做下限保护
+    final pageWidth = math.max(1.0, context.availableWidth);
 
     for (int fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
       final field = fields[fieldIndex];
@@ -283,11 +282,11 @@ class CustomTableLayout {
       final fieldWidth = field.getEffectiveWidthPercent();
 
       // 标题固定占据 1/6 页面宽度
-      final labelWidth = pageWidth / 6.0;
+      final labelWidth = math.max(1.0, pageWidth / 6.0);
 
       // 内容宽度 = 字段总宽度 - 标题宽度
       final fieldTotalWidth = pageWidth * fieldWidth;
-      final contentWidth = fieldTotalWidth - labelWidth;
+      final contentWidth = math.max(1.0, fieldTotalWidth - labelWidth);
 
       // 估算标题高度（使用实际可用宽度）
       final labelHeight = _estimateTextHeight(
@@ -345,11 +344,11 @@ class CustomTableLayout {
         .length;
     final englishCharCount = text.length - chineseCharCount;
 
-    // 中文字符约为fontSize*1.0宽度，英文字符约为fontSize*0.5宽度
+    final safeWidth = math.max(1.0, availableWidth);
     final estimatedTextWidth =
         (chineseCharCount * fontSize * 1.0) +
         (englishCharCount * fontSize * 0.5);
-    final estimatedLines = (estimatedTextWidth / availableWidth).ceil();
+    final estimatedLines = (estimatedTextWidth / safeWidth).ceil();
 
     final totalLines = [lines, estimatedLines].reduce((a, b) => a > b ? a : b);
 
@@ -378,7 +377,7 @@ class CustomTableLayout {
         fontWeight: pw.FontWeight.bold,
         fontSize: config.labelFontSize ?? context.theme.defaultFontSize,
         color: config.labelColor ?? context.theme.primaryColor,
-        font: DefaultTheme.getFontByWeight(700),
+        font: context.theme.boldFont ?? DefaultTheme.getFontByWeight(700),
       ),
     );
   }
@@ -390,7 +389,7 @@ class CustomTableLayout {
       style: pw.TextStyle(
         fontSize: config.contentFontSize ?? context.theme.defaultFontSize,
         color: config.contentColor ?? context.theme.primaryColor,
-        font: DefaultTheme.getFontByWeight(400),
+        font: context.theme.defaultFont ?? DefaultTheme.getFontByWeight(400),
       ),
     );
   }
