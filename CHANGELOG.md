@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.2.0] - 2026-12-24
+
+### ⚠️ 破坏性变更（导出面收窄）
+- 主入口 `package:pdf_export_print/pdf_export_print.dart` 移除全量 `export 'package:pdf/widgets.dart'`，仅导出与 Flutter Material 无冲突的基础签名（`PdfColor`/`PdfColors`/`PdfPageFormat`/`Document`/`Font`/`PageOrientation`）。
+- 新增按需前缀入口 `package:pdf_export_print/pdf_widgets.dart`（建议配合 `as pw` 导入使用）。
+
+### 🐛 修复与增强
+- `DefaultTheme` 修复 `initChineseFont()` 失败后永久锁死的问题，增加单飞保护、按需注册（`registerChineseFont`/`registerFontLoader`）与 `resetForTesting()`。
+- 补齐 `.pubignore`，排除测试、缓存与示例构建产物；新增 `test/wave3_export_and_theme_test.dart`。
+
 ## [0.1.1] - 2026-12-14
 
 ### 🐛 修复与增强
