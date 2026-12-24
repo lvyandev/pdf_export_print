@@ -1,0 +1,42 @@
+# Tests
+test/
+
+# Build and cache artifacts
+build/
+.dart_tool/
+.packages
+.pub-cache/
+pubspec.lock
+pubspec_overrides.yaml
+
+# IDE / OS / tooling files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+*.log
+devtools_options.yaml
+
+# AI / project management files
+AGENTS.md
+CLAUDE.md
+issues/
+openspec/
+.cunzhi-memory/
+.serena/
+
+# Example build artifacts and platform projects
+example/build/
+example/.dart_tool/
+example/.flutter-plugins
+example/.flutter-plugins-dependencies
+example/.metadata
+example/pubspec.lock
+example/pubspec_overrides.yaml
+example/android/
+example/ios/
+example/macos/
+example/windows/
+example/linux/
+example/web/
