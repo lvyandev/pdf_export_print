@@ -87,6 +87,8 @@ export 'src/constants/module_constants.dart';
 
 // 类型安全适配器（已整合到 data_adapter.dart 中）
 
-// 导出pdf库，方便用户直接使用
-export 'package:pdf/pdf.dart';
-export 'package:pdf/widgets.dart';
+// 仅导出与 Flutter Material 无命名冲突的最小 PDF 基础签名；
+// 如需使用 `pw.Alignment` / `pw.EdgeInsets` / `pw.FontWeight` / `pw.Widget` 等，
+// 请显式按前缀引入 `package:pdf_export_print/pdf_widgets.dart` 或 `package:pdf/widgets.dart`。
+export 'package:pdf/pdf.dart' show PdfColor, PdfColors, PdfPageFormat;
+export 'package:pdf/widgets.dart' show Document, Font, PageOrientation;

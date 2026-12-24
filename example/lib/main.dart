@@ -3,6 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:printing/printing.dart';
 import 'package:pdf_export_print/pdf_export_print.dart' as pw;
+import 'package:pdf_export_print/pdf_widgets.dart' as pw;
 
 void main() {
   runApp(const MyApp());
