@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 // 验证：无前缀同时导入 flutter/material.dart 与 pdf_export_print.dart 不再产生
@@ -102,6 +103,45 @@ void main() {
       DefaultTheme.resetForTesting();
       expect(DefaultTheme.isFontsInitialized, isFalse);
       expect(DefaultTheme.getFontByWeight(400), isNull);
+    });
+
+    test('bundled offline subset fonts stay compact (<2.5 MB each) and render Chinese PDF bytes', () async {
+      final File regularFile = File('assets/fonts/AlibabaPuHuiTi-3-55-Regular.ttf');
+      final File boldFile = File('assets/fonts/AlibabaPuHuiTi-3-85-Bold.ttf');
+      expect(regularFile.existsSync(), isTrue);
+      expect(boldFile.existsSync(), isTrue);
+
+      final Uint8List regularBytes = await regularFile.readAsBytes();
+      final Uint8List boldBytes = await boldFile.readAsBytes();
+      expect(regularBytes.length, lessThan(2500 * 1024));
+      expect(boldBytes.length, lessThan(2500 * 1024));
+
+      final pw.Font regularFont = pw.Font.ttf(ByteData.sublistView(regularBytes));
+      final pw.Font boldFont = pw.Font.ttf(ByteData.sublistView(boldBytes));
+      DefaultTheme.registerChineseFont(400, regularFont);
+      DefaultTheme.registerChineseFont(700, boldFont);
+
+      final pw.Document doc = pw.Document();
+      doc.addPage(
+        pw.Page(
+          build: (_) => pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: <pw.Widget>[
+              pw.Text(
+                '工程支付申请单（审批编号：PO-2026-001）',
+                style: pw.TextStyle(font: boldFont, fontSize: 16),
+              ),
+              pw.Text(
+                '金额：￥128,450.00元 · 砼浇筑 150㎡ · 审核通过 ✓',
+                style: pw.TextStyle(font: regularFont, fontSize: 12),
+              ),
+            ],
+          ),
+        ),
+      );
+      final Uint8List pdfBytes = await doc.save();
+      expect(pdfBytes.length, greaterThan(1024));
+      expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
     });
   });
 }
