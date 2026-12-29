@@ -13,12 +13,21 @@ import 'pdf_image_loader.dart';
 import 'render_context.dart';
 import 'span_grid_renderer.dart';
 
-/// 不可跨页原子容器（显式覆写 `canSpan => false`，兼容全版本 `package:pdf`）。
+/// 不可跨页原子容器（显式覆写 `canSpan/hasMoreWidgets` 并绘制子组件，兼容全版本 `package:pdf`）。
 class _KeepTogether extends pw.SingleChildWidget {
   _KeepTogether({required pw.Widget child}) : super(child: child);
 
   @override
   bool get canSpan => false;
+
+  @override
+  bool get hasMoreWidgets => false;
+
+  @override
+  void paint(pw.Context context) {
+    super.paint(context);
+    paintChild(context);
+  }
 }
 
 /// 各 [PrintBlock] 专用矢量渲染器集合。

@@ -1,7 +1,9 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:pdf_export_print/pdf_export_print.dart';
+import 'package:pdf_export_print/pdf_widgets.dart' as pw;
 
 void main() {
   group('v1.0.1 real-world layout & watermark fixes', () {
@@ -121,6 +123,68 @@ void main() {
       final Uint8List pdfBytes = await const PdfDocumentEngine().build(doc);
       expect(pdfBytes.length, greaterThan(1000));
       expect(String.fromCharCodes(pdfBytes.take(5)), '%PDF-');
+    });
+
+    test('_KeepTogether paints wrapped small grid and table content into PDF stream', () async {
+      final PrintDocument doc = PrintDocument(
+        id: 'keep_paint_doc',
+        title: 'KeepPaint',
+        theme: PrintThemeData.erpGrid(
+          regularFont: pw.Font.helvetica(),
+          boldFont: pw.Font.helveticaBold(),
+          titleFont: pw.Font.helveticaBold(),
+        ),
+        blocks: <PrintBlock>[
+          const PrintGridBlock(
+            id: 'g1',
+            title: 'GRID_TITLE_888',
+            showTitle: true,
+            items: <PrintGridItem>[
+              PrintGridItem(
+                key: 'k1',
+                label: 'LBL_1',
+                value: PrintTextCell('VAL_ALPHA_999'),
+              ),
+            ],
+          ),
+          const PrintTableBlock(
+            id: 't1',
+            title: 'TABLE_TITLE_666',
+            columns: <PrintTableColumn>[
+              PrintTableColumn(key: 'c1', title: 'COL_ONE'),
+            ],
+            rows: <PrintTableRow>[
+              PrintTableRow(
+                cells: <String, PrintCellValue>{
+                  'c1': PrintTextCell('TABLE_CELL_777'),
+                },
+              ),
+            ],
+          ),
+        ],
+      );
+
+      final Uint8List bytes = await const PdfDocumentEngine().build(doc);
+      final List<int> decoded = <int>[];
+      // Decompress every FlateDecode stream or inspect raw Latin1 bytes
+      final String raw = String.fromCharCodes(bytes);
+      bool foundGrid = raw.contains('VAL_ALPHA_999');
+      bool foundTable = raw.contains('TABLE_CELL_777');
+      if (!foundGrid || !foundTable) {
+        final RegExp streamRe = RegExp(r'stream\r?\n([\s\S]*?)\r?\nendstream');
+        for (final RegExpMatch m in streamRe.allMatches(raw)) {
+          final List<int> chunk = m.group(1)!.codeUnits;
+          try {
+            final List<int> inflated = zlib.decode(chunk);
+            decoded.addAll(inflated);
+            final String text = String.fromCharCodes(inflated);
+            if (text.contains('VAL_ALPHA_999')) foundGrid = true;
+            if (text.contains('TABLE_CELL_777')) foundTable = true;
+          } catch (_) {}
+        }
+      }
+      expect(foundGrid, isTrue, reason: '_KeepTogether must paint grid content');
+      expect(foundTable, isTrue, reason: '_KeepTogether must paint table content');
     });
   });
 }

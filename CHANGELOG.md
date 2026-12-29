@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.5] - 2026-12-29
+
+- 修复 `_KeepTogether` 继承 `pw.SingleChildWidget` 未调用 `paintChild(context)` 与覆写 `hasMoreWidgets => false` 导致包裹区块不可见的严重缺陷，并补齐渲染内容字节回归测试。
+
 ## [1.0.4] - 2026-12-29
 
 - 修复 `SingleChildWidget` 在 `package:pdf` 内默认委托 `SpanningWidget.canSpan` 导致仍会跨页拆开分组标题与表体的问题，新增显式 `canSpan => false` 的 `_KeepTogether` 原子容器，实测彻底根除页底孤立标题。
