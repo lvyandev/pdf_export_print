@@ -391,17 +391,20 @@ class PrintBlockRenderers {
         block.showTitle && block.title != null && block.title!.trim().isNotEmpty;
     if (keepGridTogether && hasTitle) {
       return <pw.Widget>[
-        pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          mainAxisSize: pw.MainAxisSize.min,
-          children: <pw.Widget>[
-            _renderSection(
-              PrintSectionBlock(id: '${block.id}_title', title: block.title!),
-              ctx,
-            ),
-            pw.SizedBox(height: 4),
-            gridWidget,
-          ],
+        // pw.Container 非 SpanningWidget，保证标题与小分组表体整体不拆页、杜绝页底孤立标题
+        pw.Container(
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            mainAxisSize: pw.MainAxisSize.min,
+            children: <pw.Widget>[
+              _renderSection(
+                PrintSectionBlock(id: '${block.id}_title', title: block.title!),
+                ctx,
+              ),
+              pw.SizedBox(height: 4),
+              gridWidget,
+            ],
+          ),
         ),
       ];
     }
@@ -757,22 +760,25 @@ class PrintBlockRenderers {
 
     if (keepBandTogether) {
       return <pw.Widget>[
-        pw.Column(
-          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-          mainAxisSize: pw.MainAxisSize.min,
-          children: <pw.Widget>[
-            if (bandTitle != null) ...<pw.Widget>[
-              _renderSection(
-                PrintSectionBlock(
-                  id: '${block.id}${bandIdSuffix}_title',
-                  title: bandTitle,
+        // pw.Container 非 SpanningWidget，保证小明细带标题、表头与数据行整体不拆页
+        pw.Container(
+          child: pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            mainAxisSize: pw.MainAxisSize.min,
+            children: <pw.Widget>[
+              if (bandTitle != null) ...<pw.Widget>[
+                _renderSection(
+                  PrintSectionBlock(
+                    id: '${block.id}${bandIdSuffix}_title',
+                    title: bandTitle,
+                  ),
+                  ctx,
                 ),
-                ctx,
-              ),
-              pw.SizedBox(height: 4),
+                pw.SizedBox(height: 4),
+              ],
+              tableWidget,
             ],
-            tableWidget,
-          ],
+          ),
         ),
       ];
     }
