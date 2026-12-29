@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.0.1] - 2026-12-29
+
+### 🐛 真实业务单据端到端实测缺陷修复与排版升级
+- **全页斜向平铺水印定位修复**：`PdfDocumentEngine._buildWatermarkLayer` 改用 `pw.Stack` + `pw.Positioned` + `pw.Transform.rotateBox`，彻底修复此前 `pw.Transform.rotate` 在 `pw.Row` 内旋转中心漂移导致水印仅偏向右侧边缘裁剪的问题。
+- **超宽明细子表（15–30 列）自动分带与序号防重叠**：
+  - `PrintBlockRenderers._renderTable` 按纸张实际可用宽度（A4 纵向默认每带 9 数据列，横向 14 数据列）自动将超宽 ERP 子表切分为多个可读水平带（如 `明细清单（1/3）`），延续带自动保留首列作为行锚点，彻底杜绝列宽被压扁成单字竖排；
+  - 保障「序号」列最小物理宽度 ≥ 30pt，杜绝序号列与第二列表头文字重叠；
+  - 行数较少的子表带（≤ 8 行）与主表分组（≤ 12 行）保持标题与表体整体不拆页，消除页底孤立表头。
+- **消除排版配置面板重复分组项**：`DefaultLayoutBuilder` 改为直接通过 `PrintGridBlock(showTitle: true)` 承载分组标题，不再在主表网格上方重复插入同名 `PrintSectionBlock`，拖拽排序与显隐开关一步联动标题与字段。
+- **新增「隐藏明细空列」开关**：`PrintLayoutPreset` 新增 `hideEmptyColumns`（支持 `toJson`/`fromJson`），`LayoutConfigPanel` 提供实时一键隐藏全部为空值的子表列。
+
 ## [1.0.0] - 2026-12-29
 
 ### ⚠️ 架构彻底重写（无旧 demo API 包袱）

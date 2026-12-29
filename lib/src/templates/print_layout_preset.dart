@@ -182,6 +182,7 @@ class PrintLayoutPreset {
     this.pageSetup,
     this.borderRegions,
     this.showPageNumbers,
+    this.hideEmptyColumns = false,
     this.watermark,
     this.blocks = const <PrintBlockPreset>[],
   });
@@ -192,6 +193,7 @@ class PrintLayoutPreset {
   final PrintPageSetup? pageSetup;
   final PrintBorderRegions? borderRegions;
   final bool? showPageNumbers;
+  final bool hideEmptyColumns;
   final PrintWatermarkConfig? watermark;
   final List<PrintBlockPreset> blocks;
 
@@ -383,11 +385,36 @@ class PrintLayoutPreset {
               widthFlex: flex > 0 ? flex : col.widthFlex,
             );
           }).toList();
+          final List<PrintTableColumn> finalColumns;
+          if (hideEmptyColumns && block.rows.isNotEmpty) {
+            final Set<String> nonEmptyKeys = <String>{};
+            for (final PrintTableColumn col in reordered) {
+              if (!col.effectiveVisible) continue;
+              final bool hasData = block.rows.any((PrintTableRow r) {
+                final String txt = r.cells[col.key]?.plainText.trim() ?? '';
+                return txt.isNotEmpty;
+              });
+              if (hasData) {
+                nonEmptyKeys.add(col.key);
+              }
+            }
+            finalColumns = nonEmptyKeys.isEmpty
+                ? reordered
+                : reordered
+                    .map(
+                      (PrintTableColumn col) => nonEmptyKeys.contains(col.key)
+                          ? col
+                          : col.copyWith(visible: false),
+                    )
+                    .toList();
+          } else {
+            finalColumns = reordered;
+          }
           transformed.add(
             block.copyWith(
               visible: effectiveVisible,
               showBorder: showBorder,
-              columns: reordered,
+              columns: finalColumns,
             ),
           );
 
@@ -493,6 +520,7 @@ class PrintLayoutPreset {
     PrintPageSetup? pageSetup,
     PrintBorderRegions? borderRegions,
     bool? showPageNumbers,
+    bool? hideEmptyColumns,
     PrintWatermarkConfig? watermark,
     List<PrintBlockPreset>? blocks,
   }) {
@@ -503,6 +531,7 @@ class PrintLayoutPreset {
       pageSetup: pageSetup ?? this.pageSetup,
       borderRegions: borderRegions ?? this.borderRegions,
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
+      hideEmptyColumns: hideEmptyColumns ?? this.hideEmptyColumns,
       watermark: watermark ?? this.watermark,
       blocks: blocks ?? this.blocks,
     );
@@ -515,6 +544,7 @@ class PrintLayoutPreset {
     if (pageSetup != null) 'pageSetup': pageSetup!.toJson(),
     if (borderRegions != null) 'borderRegions': borderRegions!.toJson(),
     if (showPageNumbers != null) 'showPageNumbers': showPageNumbers,
+    if (hideEmptyColumns) 'hideEmptyColumns': hideEmptyColumns,
     if (watermark != null) 'watermark': watermark!.toJson(),
     'blocks': blocks.map((PrintBlockPreset b) => b.toJson()).toList(),
   };
@@ -552,6 +582,7 @@ class PrintLayoutPreset {
             )
           : null,
       showPageNumbers: json['showPageNumbers'] as bool?,
+      hideEmptyColumns: json['hideEmptyColumns'] as bool? ?? false,
       watermark: json['watermark'] is Map
           ? PrintWatermarkConfig.fromJson(
               Map<String, dynamic>.from(json['watermark'] as Map),

@@ -354,6 +354,16 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
               SwitchListTile.adaptive(
                 contentPadding: EdgeInsets.zero,
                 dense: true,
+                title: Text(l10n.hideEmptyColumns),
+                value: widget.preset.hideEmptyColumns,
+                activeThumbColor: brandBlue,
+                onChanged: (bool v) => widget.onPresetChanged(
+                  widget.preset.copyWith(hideEmptyColumns: v),
+                ),
+              ),
+              SwitchListTile.adaptive(
+                contentPadding: EdgeInsets.zero,
+                dense: true,
                 title: Text(l10n.showWatermark),
                 value: currentWatermark.enabled,
                 activeThumbColor: brandBlue,

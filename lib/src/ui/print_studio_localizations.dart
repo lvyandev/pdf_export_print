@@ -61,6 +61,8 @@ class PrintStudioLocalizations {
 
   String get chromeSection => _t('chromeSection', '页码与水印', 'Page & Watermark');
   String get showPageNumbers => _t('showPageNumbers', '显示页码', 'Page Numbers');
+  String get hideEmptyColumns =>
+      _t('hideEmptyColumns', '隐藏明细空列', 'Hide Empty Columns');
   String get showWatermark => _t('showWatermark', '平铺水印', 'Watermark');
   String get watermarkHint =>
       _t('watermarkHint', '输入水印文案（支持 {userName}）', 'Watermark text');

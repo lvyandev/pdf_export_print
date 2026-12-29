@@ -111,22 +111,26 @@ class DefaultLayoutBuilder {
         continue;
       }
 
-      blocks.add(
-        PrintSectionBlock(
-          id: 'section_${section.id}',
-          title: section.title,
-        ),
-      );
-
       if (hasVisibleFields) {
         blocks.add(
           PrintGridBlock(
             id: 'grid_${section.id}',
             title: section.title,
-            showTitle: false,
+            showTitle: true,
             items: gridItems,
           ),
         );
+      } else if (secSubtables.isNotEmpty) {
+        final bool sameAsFirstSubtable =
+            secSubtables.first.title.trim() == section.title.trim();
+        if (!sameAsFirstSubtable && section.title.trim().isNotEmpty) {
+          blocks.add(
+            PrintSectionBlock(
+              id: 'section_${section.id}',
+              title: section.title,
+            ),
+          );
+        }
       }
 
       for (final PrintFormSubtable sub in secSubtables) {

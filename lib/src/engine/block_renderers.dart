@@ -374,8 +374,40 @@ class PrintBlockRenderers {
       repeatHeader: false,
     );
 
+    final bool keepGridTogether = !allowPageSplit || gridRows.length <= 12;
+    final pw.Widget gridWidget = SpanGridRenderer.render(
+      block: spanBlock,
+      renderContext: ctx,
+      nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+          renderBlocks(nested, ctx, allowPageSplit: split),
+      allowPageSplit: !keepGridTogether,
+      defaultFontSize: ctx.theme.baseFontSize,
+      drawVerticalLines: ctx.theme.gridVerticalLines,
+      drawHorizontalLines: ctx.theme.gridHorizontalLines,
+      drawOuterBorder: ctx.theme.gridOuterBorder,
+    );
+
+    final bool hasTitle =
+        block.showTitle && block.title != null && block.title!.trim().isNotEmpty;
+    if (keepGridTogether && hasTitle) {
+      return <pw.Widget>[
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisSize: pw.MainAxisSize.min,
+          children: <pw.Widget>[
+            _renderSection(
+              PrintSectionBlock(id: '${block.id}_title', title: block.title!),
+              ctx,
+            ),
+            pw.SizedBox(height: 4),
+            gridWidget,
+          ],
+        ),
+      ];
+    }
+
     final List<pw.Widget> out = <pw.Widget>[];
-    if (block.showTitle && block.title != null && block.title!.trim().isNotEmpty) {
+    if (hasTitle) {
       out.add(
         _renderSection(
           PrintSectionBlock(id: '${block.id}_title', title: block.title!),
@@ -384,20 +416,7 @@ class PrintBlockRenderers {
       );
       out.add(pw.SizedBox(height: 4));
     }
-
-    out.add(
-      SpanGridRenderer.render(
-        block: spanBlock,
-        renderContext: ctx,
-        nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-            renderBlocks(nested, ctx, allowPageSplit: split),
-        allowPageSplit: allowPageSplit,
-        defaultFontSize: ctx.theme.baseFontSize,
-        drawVerticalLines: ctx.theme.gridVerticalLines,
-        drawHorizontalLines: ctx.theme.gridHorizontalLines,
-        drawOuterBorder: ctx.theme.gridOuterBorder,
-      ),
-    );
+    out.add(gridWidget);
     return out;
   }
 
@@ -410,8 +429,92 @@ class PrintBlockRenderers {
         block.columns.where((PrintTableColumn c) => c.effectiveVisible).toList();
     if (visibleCols.isEmpty) return const <pw.Widget>[];
 
+    final bool hasEffectiveGroups = block.headerGroups.any(
+      (PrintTableHeaderGroup g) => g.columnKeys.any(
+        (String k) => visibleCols.any((PrintTableColumn c) => c.key == k),
+      ),
+    );
+
+    final double contentWidth = ctx.pageSetup.toPdfPageFormat().availableWidth;
+    final double indexReserve = block.showIndexColumn ? 30.0 : 0.0;
+    final int maxDataCols = math.max(
+      5,
+      ((contentWidth - indexReserve) / 50.0).floor(),
+    );
+
+    // 超宽平铺明细表（如 15~30 列 ERP 子表）按可用纸宽自动分带输出，每带保留首列作行锚点，
+    // 彻底杜绝列宽被压扁成 1 字竖排或序号列重叠。
+    final List<List<PrintTableColumn>> colBands = <List<PrintTableColumn>>[];
+    if (visibleCols.length <= maxDataCols || hasEffectiveGroups) {
+      colBands.add(visibleCols);
+    } else {
+      final PrintTableColumn anchorCol = visibleCols.first;
+      colBands.add(visibleCols.sublist(0, maxDataCols));
+      int cursor = maxDataCols;
+      final int restPerBand = math.max(1, maxDataCols - 1);
+      while (cursor < visibleCols.length) {
+        final int end = math.min(cursor + restPerBand, visibleCols.length);
+        colBands.add(<PrintTableColumn>[
+          anchorCol,
+          ...visibleCols.sublist(cursor, end),
+        ]);
+        cursor = end;
+      }
+    }
+
+    final List<pw.Widget> allOut = <pw.Widget>[];
+    for (int bandIndex = 0; bandIndex < colBands.length; bandIndex++) {
+      if (bandIndex > 0) {
+        allOut.add(pw.SizedBox(height: ctx.theme.blockSpacing * 0.75));
+      }
+      final String? bandTitle =
+          (block.showTitle &&
+                  block.title != null &&
+                  block.title!.trim().isNotEmpty)
+              ? (colBands.length > 1
+                  ? '${block.title!}（${bandIndex + 1}/${colBands.length}）'
+                  : block.title!)
+              : null;
+      allOut.addAll(
+        _renderTableBand(
+          block: block,
+          visibleCols: colBands[bandIndex],
+          bandTitle: bandTitle,
+          bandIdSuffix: colBands.length > 1 ? '_b$bandIndex' : '',
+          hasEffectiveGroups: hasEffectiveGroups && colBands.length == 1,
+          contentWidth: contentWidth,
+          ctx: ctx,
+          allowPageSplit: allowPageSplit,
+        ),
+      );
+    }
+    return allOut;
+  }
+
+  static List<pw.Widget> _renderTableBand({
+    required PrintTableBlock block,
+    required List<PrintTableColumn> visibleCols,
+    required String? bandTitle,
+    required String bandIdSuffix,
+    required bool hasEffectiveGroups,
+    required double contentWidth,
+    required PrintRenderContext ctx,
+    required bool allowPageSplit,
+  }) {
+    final double dataFlexSum = visibleCols.fold<double>(
+      0.0,
+      (double acc, PrintTableColumn c) =>
+          acc + (c.widthFlex > 0 ? c.widthFlex : 1.0),
+    );
+    final double minIndexRatio =
+        (30.0 / math.max(120.0, contentWidth)).clamp(0.05, 0.14);
+    final double safeIndexFlex = math.max(
+      block.indexColumnWidthFlex,
+      (dataFlexSum * minIndexRatio) / (1.0 - minIndexRatio),
+    );
+
     final List<double> weights = <double>[
-      if (block.showIndexColumn) block.indexColumnWidthFlex,
+      if (block.showIndexColumn) safeIndexFlex,
       ...visibleCols.map((PrintTableColumn c) => c.widthFlex > 0 ? c.widthFlex : 1.0),
     ];
 
@@ -421,12 +524,6 @@ class PrintBlockRenderers {
     final String? summaryBgHex = _pdfColorToHex(ctx.theme.tableSummaryBgColor);
 
     // 1. 构建单层或双层分组表头（支持 colspan / rowspan）
-    final bool hasEffectiveGroups = block.headerGroups.any(
-      (PrintTableHeaderGroup g) => g.columnKeys.any(
-        (String k) => visibleCols.any((PrintTableColumn c) => c.key == k),
-      ),
-    );
-
     if (hasEffectiveGroups) {
       final List<PrintSpanGridCell> topRowCells = <PrintSpanGridCell>[];
       final List<PrintSpanGridCell> subRowCells = <PrintSpanGridCell>[];
@@ -639,7 +736,7 @@ class PrintBlockRenderers {
     }
 
     final PrintSpanGridBlock spanBlock = PrintSpanGridBlock(
-      id: '${block.id}_span',
+      id: '${block.id}${bandIdSuffix}_span',
       columnWeights: weights,
       rows: gridRows,
       showBorder: block.showBorder,
@@ -647,26 +744,53 @@ class PrintBlockRenderers {
       roundedOuterBorder: ctx.theme.tableRoundedOuterBorder,
     );
 
+    // 行数较少的子表整体保持不拆页，避免页底残留孤立表头。
+    final bool keepBandTogether = !allowPageSplit || block.rows.length <= 8;
+    final pw.Widget tableWidget = SpanGridRenderer.render(
+      block: spanBlock,
+      renderContext: ctx,
+      nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+          renderBlocks(nested, ctx, allowPageSplit: split),
+      allowPageSplit: !keepBandTogether,
+      defaultFontSize: ctx.theme.tableFontSize,
+    );
+
+    if (keepBandTogether) {
+      return <pw.Widget>[
+        pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisSize: pw.MainAxisSize.min,
+          children: <pw.Widget>[
+            if (bandTitle != null) ...<pw.Widget>[
+              _renderSection(
+                PrintSectionBlock(
+                  id: '${block.id}${bandIdSuffix}_title',
+                  title: bandTitle,
+                ),
+                ctx,
+              ),
+              pw.SizedBox(height: 4),
+            ],
+            tableWidget,
+          ],
+        ),
+      ];
+    }
+
     final List<pw.Widget> out = <pw.Widget>[];
-    if (block.showTitle && block.title != null && block.title!.trim().isNotEmpty) {
+    if (bandTitle != null) {
       out.add(
         _renderSection(
-          PrintSectionBlock(id: '${block.id}_title', title: block.title!),
+          PrintSectionBlock(
+            id: '${block.id}${bandIdSuffix}_title',
+            title: bandTitle,
+          ),
           ctx,
         ),
       );
       out.add(pw.SizedBox(height: 4));
     }
-    out.add(
-      SpanGridRenderer.render(
-        block: spanBlock,
-        renderContext: ctx,
-        nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-            renderBlocks(nested, ctx, allowPageSplit: split),
-        allowPageSplit: allowPageSplit,
-        defaultFontSize: ctx.theme.tableFontSize,
-      ),
-    );
+    out.add(tableWidget);
     return out;
   }
 

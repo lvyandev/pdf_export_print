@@ -44,7 +44,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.0.0',
+        creator: 'pdf_export_print 1.0.1',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -124,7 +124,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.0.0',
+        creator: 'pdf_export_print 1.0.1',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -419,34 +419,36 @@ class PdfDocumentEngine {
         const PdfColor.fromInt(0xFF64748B);
     final double radians = config.angleDegrees * math.pi / 180.0;
 
-    final pw.Widget stamp = pw.Opacity(
-      opacity: config.opacity.clamp(0.02, 0.6),
-      child: pw.Transform.rotate(
-        angle: radians,
-        child: pw.Column(
-          mainAxisSize: pw.MainAxisSize.min,
-          children: <pw.Widget>[
-            pw.Text(
-              lines.first,
+    final pw.Widget stampContent = pw.Column(
+      mainAxisSize: pw.MainAxisSize.min,
+      children: <pw.Widget>[
+        pw.Text(
+          lines.first,
+          style: ctx.textStyle(
+            fontSize: config.fontSize,
+            bold: true,
+            color: baseColor,
+          ),
+        ),
+        if (lines.length > 1)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(top: 2),
+            child: pw.Text(
+              lines[1],
               style: ctx.textStyle(
-                fontSize: config.fontSize,
-                bold: true,
+                fontSize: (config.fontSize * 0.62).clamp(7.0, 24.0),
                 color: baseColor,
               ),
             ),
-            if (lines.length > 1)
-              pw.Padding(
-                padding: const pw.EdgeInsets.only(top: 2),
-                child: pw.Text(
-                  lines[1],
-                  style: ctx.textStyle(
-                    fontSize: (config.fontSize * 0.62).clamp(7.0, 24.0),
-                    color: baseColor,
-                  ),
-                ),
-              ),
-          ],
-        ),
+          ),
+      ],
+    );
+
+    final pw.Widget stamp = pw.Opacity(
+      opacity: config.opacity.clamp(0.02, 0.6),
+      child: pw.Transform.rotateBox(
+        angle: radians,
+        child: stampContent,
       ),
     );
 
@@ -457,26 +459,38 @@ class PdfDocumentEngine {
       );
     }
 
-    final int cols = math.max(
-      1,
-      (pageFormat.width / config.horizontalGap).ceil(),
-    );
-    final int rows = math.max(
-      1,
-      (pageFormat.height / config.verticalGap).ceil(),
-    );
+    final double stepX = config.horizontalGap.clamp(90.0, 360.0);
+    final double stepY = config.verticalGap.clamp(80.0, 320.0);
+    final int cols = math.max(2, (pageFormat.width / stepX).ceil());
+    final int rows = math.max(3, (pageFormat.height / stepY).ceil());
+    final double cellW = pageFormat.width / cols;
+    final double cellH = pageFormat.height / rows;
+
+    final List<pw.Widget> positionedStamps = <pw.Widget>[];
+    for (int r = 0; r < rows; r++) {
+      final double stagger = r.isOdd ? cellW * 0.18 : 0.0;
+      for (int c = 0; c < cols; c++) {
+        final double left = (c * cellW + stagger + 16.0).clamp(
+          12.0,
+          math.max(12.0, pageFormat.width - 110.0),
+        );
+        final double top = (r * cellH + 20.0).clamp(
+          12.0,
+          math.max(12.0, pageFormat.height - 64.0),
+        );
+        positionedStamps.add(
+          pw.Positioned(
+            left: left,
+            top: top,
+            child: stamp,
+          ),
+        );
+      }
+    }
 
     return pw.FullPage(
       ignoreMargins: true,
-      child: pw.Column(
-        mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
-        children: List<pw.Widget>.generate(rows, (int r) {
-          return pw.Row(
-            mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
-            children: List<pw.Widget>.generate(cols, (int c) => stamp),
-          );
-        }),
-      ),
+      child: pw.Stack(children: positionedStamps),
     );
   }
 }
