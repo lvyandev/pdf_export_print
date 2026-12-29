@@ -1,0 +1,616 @@
+import 'dart:math' as math;
+
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+import '../ir/print_block.dart';
+import '../ir/print_page_chrome.dart';
+import '../theme/print_theme.dart';
+import 'render_context.dart';
+
+/// 合并单元格网格内部解析出的已定位格子。
+class SpanGridPlacedCell {
+  const SpanGridPlacedCell({
+    required this.row,
+    required this.col,
+    required this.colSpan,
+    required this.rowSpan,
+    required this.cell,
+  });
+
+  final int row;
+  final int col;
+  final int colSpan;
+  final int rowSpan;
+  final PrintSpanGridCell cell;
+
+  int get endRow => row + rowSpan - 1;
+  int get endCol => col + colSpan - 1;
+}
+
+/// 原子化垂直分组带（同一带内不存在跨带 `rowSpan`，从而保证可安全在带间自动分页）。
+class SpanGridBand {
+  const SpanGridBand({
+    required this.startRow,
+    required this.endRow,
+    required this.isHeader,
+    required this.minRowHeights,
+    required this.placedCells,
+  });
+
+  final int startRow;
+  final int endRow;
+  final bool isHeader;
+  final List<double> minRowHeights;
+  final List<SpanGridPlacedCell> placedCells;
+
+  int get rowCount => endRow - startRow + 1;
+}
+
+/// 支持任意 `colspan` / `rowspan` / 嵌套表边框合并 / 跨页重复表头的核心矢量网格渲染器。
+///
+/// 由 [PrintGridBlock]、[PrintTableBlock]（含双层表头）、[PrintApprovalBlock] 以及
+/// [HtmlTemplateCompiler] 编译产出的 [PrintSpanGridBlock] 共用。
+class SpanGridRenderer {
+  const SpanGridRenderer._();
+
+  /// 将行列表解析为精确二维坐标并切分为可跨页的原子垂直带 [SpanGridBand]。
+  static ({int columnCount, List<SpanGridBand> bands}) layoutBands(
+    List<PrintSpanGridRow> rows, {
+    int? declaredColumns,
+  }) {
+    if (rows.isEmpty) {
+      return (columnCount: declaredColumns ?? 1, bands: const <SpanGridBand>[]);
+    }
+
+    final int rowCount = rows.length;
+    final List<List<bool>> occupied = List<List<bool>>.generate(
+      rowCount,
+      (_) => <bool>[],
+    );
+    final List<SpanGridPlacedCell> placed = <SpanGridPlacedCell>[];
+    int maxCol = declaredColumns ?? 0;
+
+    void ensureCols(int r, int needed) {
+      final List<bool> rowOcc = occupied[r];
+      while (rowOcc.length < needed) {
+        rowOcc.add(false);
+      }
+    }
+
+    for (int r = 0; r < rowCount; r++) {
+      int c = 0;
+      for (final PrintSpanGridCell cell in rows[r].cells) {
+        ensureCols(r, c + 1);
+        while (c < occupied[r].length && occupied[r][c]) {
+          c++;
+          ensureCols(r, c + 1);
+        }
+        final int colSpan = cell.colSpan.clamp(1, 64);
+        final int rowSpan = math.min(cell.rowSpan.clamp(1, 64), rowCount - r);
+        final int endCol = c + colSpan;
+        if (endCol > maxCol) maxCol = endCol;
+
+        for (int rr = r; rr < r + rowSpan; rr++) {
+          ensureCols(rr, endCol);
+          for (int cc = c; cc < endCol; cc++) {
+            occupied[rr][cc] = true;
+          }
+        }
+
+        placed.add(
+          SpanGridPlacedCell(
+            row: r,
+            col: c,
+            colSpan: colSpan,
+            rowSpan: rowSpan,
+            cell: cell,
+          ),
+        );
+        c = endCol;
+      }
+    }
+
+    final int totalCols = maxCol > 0 ? maxCol : 1;
+
+    // 计算每行向下延伸的最远行号，以便划分无交叉的垂直带
+    final List<int> rowReach = List<int>.generate(rowCount, (int i) => i);
+    for (final SpanGridPlacedCell p in placed) {
+      if (p.endRow > rowReach[p.row]) {
+        rowReach[p.row] = p.endRow;
+      }
+    }
+
+    final List<SpanGridBand> bands = <SpanGridBand>[];
+    int cursor = 0;
+    while (cursor < rowCount) {
+      int bandEnd = rowReach[cursor];
+      int probe = cursor;
+      while (probe <= bandEnd) {
+        if (rowReach[probe] > bandEnd) {
+          bandEnd = rowReach[probe];
+        }
+        probe++;
+      }
+
+      // 合并连续的 header 行（即使内部无 rowSpan 也合成统一 header 带以便跨页重复）
+      if (rows[cursor].isHeader) {
+        while (bandEnd + 1 < rowCount && rows[bandEnd + 1].isHeader) {
+          bandEnd++;
+          while (probe <= bandEnd) {
+            if (rowReach[probe] > bandEnd) {
+              bandEnd = rowReach[probe];
+            }
+            probe++;
+          }
+        }
+      }
+
+      final bool isHeaderBand = rows[cursor].isHeader;
+      final List<double> minHeights = <double>[
+        for (int r = cursor; r <= bandEnd; r++) rows[r].minHeight ?? 0.0,
+      ];
+      final List<SpanGridPlacedCell> bandCells = placed
+          .where((SpanGridPlacedCell p) => p.row >= cursor && p.row <= bandEnd)
+          .map(
+            (SpanGridPlacedCell p) => SpanGridPlacedCell(
+              row: p.row - cursor,
+              col: p.col,
+              colSpan: p.colSpan,
+              rowSpan: p.rowSpan,
+              cell: p.cell,
+            ),
+          )
+          .toList();
+
+      bands.add(
+        SpanGridBand(
+          startRow: cursor,
+          endRow: bandEnd,
+          isHeader: isHeaderBand,
+          minRowHeights: minHeights,
+          placedCells: bandCells,
+        ),
+      );
+      cursor = bandEnd + 1;
+    }
+
+    return (columnCount: totalCols, bands: bands);
+  }
+
+  /// 渲染 [PrintSpanGridBlock] 为可跨页（或嵌套内联）的 `package:pdf` 组件。
+  static pw.Widget render({
+    required PrintSpanGridBlock block,
+    required PrintRenderContext renderContext,
+    required List<pw.Widget> Function(
+      List<PrintBlock> nestedBlocks,
+      bool allowPageSplit,
+    )
+    nestedBlocksBuilder,
+    bool allowPageSplit = true,
+    double? defaultFontSize,
+    bool drawVerticalLines = true,
+    bool drawHorizontalLines = true,
+    bool drawOuterBorder = true,
+  }) {
+    final ({int columnCount, List<SpanGridBand> bands}) plan = layoutBands(
+      block.rows,
+      declaredColumns:
+          block.columnWeights.isEmpty ? null : block.columnWeights.length,
+    );
+    if (plan.bands.isEmpty) {
+      return pw.SizedBox();
+    }
+
+    final List<double> weights = List<double>.generate(
+      plan.columnCount,
+      (int i) =>
+          (i < block.columnWeights.length && block.columnWeights[i] > 0)
+              ? block.columnWeights[i]
+              : 1.0,
+    );
+
+    final PdfColor borderColor =
+        PrintThemeData.parseCssColor(block.borderColorHex) ??
+        renderContext.theme.borderColor;
+    final double borderWidth = renderContext.theme.borderWidth;
+
+    final List<({SpanGridBand band, pw.Widget widget})> bandWidgets =
+        <({SpanGridBand band, pw.Widget widget})>[];
+
+    for (int i = 0; i < plan.bands.length; i++) {
+      final SpanGridBand band = plan.bands[i];
+      final bool isFirstBand = i == 0;
+      final bool isLastBand = i == plan.bands.length - 1;
+
+      final List<_BandCellItem> items = <_BandCellItem>[];
+      for (final SpanGridPlacedCell p in band.placedCells) {
+        final PrintSpanGridCell cell = p.cell;
+        final double padH =
+            cell.paddingHorizontal ?? renderContext.theme.cellPaddingHorizontal;
+        final double padV =
+            cell.paddingVertical ?? renderContext.theme.cellPaddingVertical;
+
+        pw.Widget content;
+        if (cell.nestedBlocks != null && cell.nestedBlocks!.isNotEmpty) {
+          final List<pw.Widget> nestedWidgets = nestedBlocksBuilder(
+            cell.nestedBlocks!,
+            false,
+          );
+          content = pw.Column(
+            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+            mainAxisSize: pw.MainAxisSize.min,
+            children: nestedWidgets,
+          );
+        } else {
+          content = renderContext.buildCellWidget(
+            cell.value,
+            fontSize: defaultFontSize ?? renderContext.theme.tableFontSize,
+            defaultAlignment:
+                cell.alignment ??
+                (cell.isHeader
+                    ? PrintTextAlignment.center
+                    : PrintTextAlignment.left),
+            forceBold: cell.isHeader,
+            defaultColor:
+                PrintThemeData.parseCssColor(cell.textColorHex) ??
+                (cell.isHeader
+                    ? renderContext.theme.tableHeaderTextColor
+                    : renderContext.theme.textColor),
+          );
+        }
+
+        final pw.Widget padded = pw.Container(
+          alignment: renderContext.toPdfAlignment(
+            cell.alignment ??
+                (cell.isHeader
+                    ? PrintTextAlignment.center
+                    : PrintTextAlignment.left),
+            cell.verticalAlignment,
+          ),
+          padding: pw.EdgeInsets.symmetric(horizontal: padH, vertical: padV),
+          child: content,
+        );
+
+        final PdfColor? bgColor =
+            PrintThemeData.parseCssColor(cell.backgroundColorHex) ??
+            (cell.isHeader ? renderContext.theme.tableHeaderBgColor : null);
+
+        items.add(
+          _BandCellItem(
+            placed: p,
+            widget: padded,
+            backgroundColor: bgColor,
+            hasBorder: block.showBorder && cell.hasBorder,
+            borderColor:
+                PrintThemeData.parseCssColor(cell.borderColorHex) ?? borderColor,
+          ),
+        );
+      }
+
+      final pw.Widget bandWidget = _SpanGridBandWidget(
+        columnWeights: weights,
+        rowCount: band.rowCount,
+        minRowHeights: band.minRowHeights,
+        items: items,
+        defaultBorderColor: borderColor,
+        borderWidth: borderWidth,
+        showBorder: block.showBorder,
+        collapseOuterBorder: block.collapseOuterBorder,
+        isFirstBand: isFirstBand,
+        isLastBand: isLastBand,
+        drawVerticalLines: drawVerticalLines,
+        drawHorizontalLines: drawHorizontalLines,
+        drawOuterBorder: drawOuterBorder,
+      );
+
+      bandWidgets.add((band: band, widget: bandWidget));
+    }
+
+    if (!allowPageSplit) {
+      return pw.Column(
+        crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+        mainAxisSize: pw.MainAxisSize.min,
+        children: bandWidgets.map((e) => e.widget).toList(),
+      );
+    }
+
+    // 使用单列 pw.Table 承载各原子带：天然支持 MultiPage 自动分页与跨页重复表头（repeat: true）！
+    final pw.Table table = pw.Table(
+      columnWidths: const <int, pw.TableColumnWidth>{
+        0: pw.FlexColumnWidth(1),
+      },
+      children: bandWidgets.map((entry) {
+        return pw.TableRow(
+          repeat: block.repeatHeader && entry.band.isHeader,
+          children: <pw.Widget>[entry.widget],
+        );
+      }).toList(),
+    );
+
+    if (block.roundedOuterBorder && block.showBorder && !block.collapseOuterBorder) {
+      return pw.Container(
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(color: borderColor, width: borderWidth),
+          borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+        ),
+        child: table,
+      );
+    }
+
+    return table;
+  }
+}
+
+class _BandCellItem {
+  const _BandCellItem({
+    required this.placed,
+    required this.widget,
+    required this.backgroundColor,
+    required this.hasBorder,
+    required this.borderColor,
+  });
+
+  final SpanGridPlacedCell placed;
+  final pw.Widget widget;
+  final PdfColor? backgroundColor;
+  final bool hasBorder;
+  final PdfColor borderColor;
+}
+
+class _ComputedCellRect {
+  const _ComputedCellRect({
+    required this.item,
+    required this.left,
+    required this.topFromBandTop,
+    required this.width,
+    required this.height,
+  });
+
+  final _BandCellItem item;
+  final double left;
+  final double topFromBandTop;
+  final double width;
+  final double height;
+}
+
+/// 精确执行 2D `colspan`/`rowspan` 尺寸求解与矢量绘制的自定义 PDF 组件。
+class _SpanGridBandWidget extends pw.Widget {
+  _SpanGridBandWidget({
+    required this.columnWeights,
+    required this.rowCount,
+    required this.minRowHeights,
+    required this.items,
+    required this.defaultBorderColor,
+    required this.borderWidth,
+    required this.showBorder,
+    required this.collapseOuterBorder,
+    required this.isFirstBand,
+    required this.isLastBand,
+    required this.drawVerticalLines,
+    required this.drawHorizontalLines,
+    required this.drawOuterBorder,
+  });
+
+  final List<double> columnWeights;
+  final int rowCount;
+  final List<double> minRowHeights;
+  final List<_BandCellItem> items;
+  final PdfColor defaultBorderColor;
+  final double borderWidth;
+  final bool showBorder;
+  final bool collapseOuterBorder;
+  final bool isFirstBand;
+  final bool isLastBand;
+  final bool drawVerticalLines;
+  final bool drawHorizontalLines;
+  final bool drawOuterBorder;
+
+  List<_ComputedCellRect> _rects = const <_ComputedCellRect>[];
+  double _totalHeight = 0;
+
+  @override
+  void layout(
+    pw.Context context,
+    pw.BoxConstraints constraints, {
+    bool parentUsesSize = false,
+  }) {
+    final double totalWidth = constraints.maxWidth.isFinite
+        ? constraints.maxWidth
+        : 500.0;
+    final double weightSum = columnWeights.fold<double>(
+      0.0,
+      (double a, double b) => a + b,
+    );
+    final double safeSum = weightSum > 0 ? weightSum : 1.0;
+
+    final List<double> colWidths = columnWeights
+        .map((double w) => totalWidth * (w / safeSum))
+        .toList();
+    final List<double> colOffsets = List<double>.filled(colWidths.length + 1, 0);
+    for (int i = 0; i < colWidths.length; i++) {
+      colOffsets[i + 1] = colOffsets[i] + colWidths[i];
+    }
+
+    // 1. 测量每个格子在确定宽度下的自然高度
+    final List<double> measuredHeights = List<double>.filled(items.length, 0);
+    for (int i = 0; i < items.length; i++) {
+      final SpanGridPlacedCell p = items[i].placed;
+      final int startCol = p.col.clamp(0, colWidths.length - 1);
+      final int endCol = (p.col + p.colSpan).clamp(startCol + 1, colWidths.length);
+      final double cellWidth = colOffsets[endCol] - colOffsets[startCol];
+      items[i].widget.layout(
+        context,
+        pw.BoxConstraints(minWidth: cellWidth, maxWidth: cellWidth),
+        parentUsesSize: true,
+      );
+      measuredHeights[i] = items[i].widget.box?.height ?? 0.0;
+    }
+
+    // 2. 求解各逻辑行高度（先单行，后跨行约束传播）
+    final List<double> rowHeights = List<double>.generate(
+      rowCount,
+      (int r) => math.max(r < minRowHeights.length ? minRowHeights[r] : 0.0, 12.0),
+    );
+
+    for (int i = 0; i < items.length; i++) {
+      final SpanGridPlacedCell p = items[i].placed;
+      if (p.rowSpan == 1 && p.row < rowCount) {
+        rowHeights[p.row] = math.max(rowHeights[p.row], measuredHeights[i]);
+      }
+    }
+
+    for (int i = 0; i < items.length; i++) {
+      final SpanGridPlacedCell p = items[i].placed;
+      if (p.rowSpan > 1) {
+        final int startR = p.row.clamp(0, rowCount - 1);
+        final int endR = (p.row + p.rowSpan).clamp(startR + 1, rowCount);
+        double currentSum = 0;
+        for (int r = startR; r < endR; r++) {
+          currentSum += rowHeights[r];
+        }
+        final double deficit = measuredHeights[i] - currentSum;
+        if (deficit > 0) {
+          rowHeights[endR - 1] += deficit;
+        }
+      }
+    }
+
+    final List<double> rowOffsets = List<double>.filled(rowCount + 1, 0);
+    for (int r = 0; r < rowCount; r++) {
+      rowOffsets[r + 1] = rowOffsets[r] + rowHeights[r];
+    }
+    _totalHeight = rowOffsets[rowCount];
+
+    // 3. 以精确 (width, height) 紧约束重新布局每个格子，并缓存绘制矩形
+    final List<_ComputedCellRect> rects = <_ComputedCellRect>[];
+    for (int i = 0; i < items.length; i++) {
+      final SpanGridPlacedCell p = items[i].placed;
+      final int startCol = p.col.clamp(0, colWidths.length - 1);
+      final int endCol = (p.col + p.colSpan).clamp(startCol + 1, colWidths.length);
+      final int startRow = p.row.clamp(0, rowCount - 1);
+      final int endRow = (p.row + p.rowSpan).clamp(startRow + 1, rowCount);
+
+      final double left = colOffsets[startCol];
+      final double width = colOffsets[endCol] - left;
+      final double topFromBandTop = rowOffsets[startRow];
+      final double height = rowOffsets[endRow] - topFromBandTop;
+
+      items[i].widget.layout(
+        context,
+        pw.BoxConstraints.tightFor(width: width, height: height),
+        parentUsesSize: true,
+      );
+
+      rects.add(
+        _ComputedCellRect(
+          item: items[i],
+          left: left,
+          topFromBandTop: topFromBandTop,
+          width: width,
+          height: height,
+        ),
+      );
+    }
+
+    _rects = rects;
+    box = PdfRect(0, 0, totalWidth, _totalHeight);
+  }
+
+  @override
+  void paint(pw.Context context) {
+    super.paint(context);
+    final PdfRect? selfBox = box;
+    if (selfBox == null) return;
+
+    final double originX = selfBox.left;
+    final double originY = selfBox.bottom;
+    final int colCount = columnWeights.length;
+
+    // 1. 绘制单元格背景填充
+    for (final _ComputedCellRect rect in _rects) {
+      final PdfColor? bg = rect.item.backgroundColor;
+      if (bg == null) continue;
+      final double x = originX + rect.left;
+      final double y = originY + (_totalHeight - rect.topFromBandTop - rect.height);
+      context.canvas
+        ..saveContext()
+        ..setFillColor(bg)
+        ..drawRect(x, y, rect.width, rect.height)
+        ..fillPath()
+        ..restoreContext();
+    }
+
+    // 2. 绘制单元格内容组件
+    for (final _ComputedCellRect rect in _rects) {
+      final double x = originX + rect.left;
+      final double y = originY + (_totalHeight - rect.topFromBandTop - rect.height);
+      rect.item.widget.box = PdfRect(x, y, rect.width, rect.height);
+      rect.item.widget.paint(context);
+    }
+
+    // 3. 绘制精确矢量网格线（支持 collapseOuterBorder 与横/竖/外框分控）
+    if (showBorder && borderWidth > 0) {
+      context.canvas
+        ..saveContext()
+        ..setLineWidth(borderWidth);
+
+      for (final _ComputedCellRect rect in _rects) {
+        if (!rect.item.hasBorder) continue;
+        final SpanGridPlacedCell p = rect.item.placed;
+        final double x1 = originX + rect.left;
+        final double x2 = x1 + rect.width;
+        final double yBottom =
+            originY + (_totalHeight - rect.topFromBandTop - rect.height);
+        final double yTop = yBottom + rect.height;
+
+        final bool atTopOuter = isFirstBand && p.row == 0;
+        final bool atBottomOuter = isLastBand && (p.row + p.rowSpan >= rowCount);
+        final bool atLeftOuter = p.col == 0;
+        final bool atRightOuter = p.col + p.colSpan >= colCount;
+
+        final bool drawTop = atTopOuter
+            ? (drawOuterBorder && !collapseOuterBorder)
+            : drawHorizontalLines;
+        final bool drawBottom = atBottomOuter
+            ? (drawOuterBorder && !collapseOuterBorder) ||
+                (!drawOuterBorder && drawHorizontalLines)
+            : drawHorizontalLines;
+        final bool drawLeft = atLeftOuter
+            ? (drawOuterBorder && !collapseOuterBorder)
+            : drawVerticalLines;
+        final bool drawRight = atRightOuter
+            ? (drawOuterBorder && !collapseOuterBorder)
+            : drawVerticalLines;
+
+        context.canvas.setStrokeColor(rect.item.borderColor);
+        if (drawTop) {
+          context.canvas
+            ..moveTo(x1, yTop)
+            ..lineTo(x2, yTop)
+            ..strokePath();
+        }
+        if (drawBottom) {
+          context.canvas
+            ..moveTo(x1, yBottom)
+            ..lineTo(x2, yBottom)
+            ..strokePath();
+        }
+        if (drawLeft) {
+          context.canvas
+            ..moveTo(x1, yBottom)
+            ..lineTo(x1, yTop)
+            ..strokePath();
+        }
+        if (drawRight) {
+          context.canvas
+            ..moveTo(x2, yBottom)
+            ..lineTo(x2, yTop)
+            ..strokePath();
+        }
+      }
+
+      context.canvas.restoreContext();
+    }
+  }
+}

@@ -1,19 +1,24 @@
 name: pdf_export_print
-description: A powerful and highly customizable Flutter PDF generation library with modular design.
-version: 0.2.3
+description: Enterprise declarative PDF document engine, multi-protocol print template compiler (structured & HTML), and adaptive print studio for Flutter.
+version: 1.0.0
 homepage: https://github.com/lvyandev/pdf_export_print
 repository: https://github.com/lvyandev/pdf_export_print
 issue_tracker: https://github.com/lvyandev/pdf_export_print/issues
 
 environment:
-  sdk: ^3.8.1
-  flutter: ">=3.0.0"
+  sdk: ">=3.13.0 <4.0.0"
+  flutter: ">=3.47.0"
+
+workspace:
+  - packages/pdf_export_print_form
 
 dependencies:
   flutter:
     sdk: flutter
+  html: ^0.15.5
+  http: ^1.6.0
   pdf: ^3.11.3
-  http: ^1.4.0
+  printing: ^5.15.1
 
 dev_dependencies:
   flutter_lints: ^6.0.0
@@ -21,11 +26,10 @@ dev_dependencies:
     sdk: flutter
 
 flutter:
-  # 字体资源配置（用于PDF中文显示）
+  # 本地离线中文字体资源（100% 离线，禁止远程字体下载）
   assets:
     - assets/fonts/
 
-  # 字体family声明（精简版：仅保留Regular和Bold）
   fonts:
     - family: AlibabaPuHuiTi
       fonts:

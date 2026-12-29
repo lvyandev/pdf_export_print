@@ -1,5 +1,52 @@
 # Changelog
 
+## [1.0.0] - 2026-12-29
+
+### ⚠️ 架构彻底重写（无旧 demo API 包袱）
+- 彻底移除旧版 `ModuleType` 6 枚举、`PDFBuilder`、`DataAdapter`、`picsum.photos` 占位图逻辑、`FieldStyle` 死代码与 `CorporateTheme` 空壳，全面重构为 **「统一强类型文档 IR + 多协议模板编解码/HTML 编译器 + 2D 合并单元格矢量引擎 + 跨端实时打印预览工作台」**。
+- 保留 100% 本地离线中文字体资产（`AlibabaPuHuiTi-3-55-Regular.ttf` & `AlibabaPuHuiTi-3-85-Bold.ttf`），全仓 `lib/` 保持 100% Wasm/Web 兼容（零 `dart:io` 导入）。
+
+### ✨ 全新核心能力
+- **三入口洁净导出**：
+  - `package:pdf_export_print/pdf_export_print.dart`：纯文档 IR、主题、离线字体中心、格式化器、模板编解码与矢量排版引擎（不强制拉入 Studio UI）；
+  - `package:pdf_export_print/ui.dart`：跨端响应式实时配置与预览工作台 `PrintPreviewStudio`、`LayoutConfigPanel`、`BatchDocumentPager`、`PrintStudioLocalizations`；
+  - `package:pdf_export_print/pdf_widgets.dart`：透传 `package:pdf/pdf.dart` 与 `package:pdf/widgets.dart` 供高阶自定义。
+- **统一强类型文档 IR（`lib/src/ir/`）**：
+  - `PrintDocument`、`PrintBatchDocument`、`BatchPrintResult`（区分 `complete` / `partial` / `failed` 与单条失败明细，免疫 IO-05）；
+  - `PrintPageSetup`（A4/A5/A3/B5 + 自定义 mm、纵横向、四边距、缩放、字号档位）与 `PrintPageChrome`（每页真页眉/页脚、真 `{page}/{pages}` 页码、斜向平铺多行水印）；
+  - 密封 `PrintBlock`（唯一 `id` 彻底消除多子表覆盖）：`PrintHeaderBlock`、`PrintSectionBlock`、`PrintGridBlock`（24 栅格）、`PrintTableBlock`（双层分组表头、跨页重复表头、定点 `BigInt` 合计）、`PrintApprovalBlock`、`PrintGalleryBlock`、`PrintFooterBlock`、`PrintSpanGridBlock`、`PrintRichHtmlBlock`、`PrintParagraphBlock`、`PrintDividerBlock`、`PrintPageBreakBlock`；
+  - 密封 `PrintCellValue`：严格保全 `0`/`false`（免疫 IO-03）、纯文本不解析 HTML（免疫 IO-04）、支持 `pw.BarcodeWidget` 原生矢量 QR/Code128；
+  - 通用零依赖表单快照 `PrintFormSnapshot`（分离 `authorizedVisible` 与 `visible`，交集计算 `effectiveVisible` 免疫 IO-02）。
+- **4 套企业单据视觉主题与离线字体中心（`lib/src/theme/`）**：
+  - `PrintThemeData.erpGrid()`、`PrintThemeData.cleanDetail()`（精准对齐 WJC `defaultPrint.vue` 与联小君蓝竖条分组头）、`PrintThemeData.officialDoc()`（公文红头双横线）、`PrintThemeData.minimal()`；
+  - `PdfFontRegistry` 支持全量自定义字体跳过内置加载与 `releaseFonts()` 世代号竞态保护。
+- **财务与业务格式化器（`lib/src/formatters/`）**：
+  - 千分位、定点整数人民币大写、万/亿换算、百分比、日期格式化、手机/身份证/姓名脱敏、树形数据字典（`id` + `enCode` 双匹配 + JSON 数组多选）、静态选项映射、WJC 0–13 审批动作映射。
+- **三代 PC 打印模板全量打通（`lib/src/templates/`）**：
+  - `PrintLayoutPreset` + `DefaultLayoutBuilder`（无模板零配置自动分组、长文本占 24 格、子表定点合计）；
+  - `WebFrameworkTemplateCodec`（双向编解码施企云 `printContent` JSON，多子表独立隔离）；
+  - `LegacyTenantTemplateCodec`（兼容 `jmc` 旧版 `sort` + `detailShow`，按 `subtableKey` 防串表）；
+  - `HtmlTemplateCompiler`（基于 `package:html` 零 WebView 编译 WJC `junny-low-code` TinyMCE HTML 模板：完整实现 `mergeChangeData` 保护 `isFileJson`、`parsePageParam` 生效纸张边距、系统变量、`T1/T2` 子表循环、5 大内置函数、`<img>`/`<qrCode>`/`<barCode>`、`<!-- pagebreak -->` 与 `colspan`/`rowspan`/嵌套表边框合并）。
+- **2D 合并单元格矢量内核与图片加载器（`lib/src/engine/`）**：
+  - `SpanGridRenderer`：任意 `colspan`/`rowspan` 精确测量与垂直带分页切分 + 跨页重复多行合并表头；
+  - 升级 `PdfImageLoader`（复用 `http.Client`、并发限流、单图上限与总 LRU 字节上限、鉴权 `headers`、`imagePreprocessor`、零拷贝 SVG 检测）。
+- **跨端实时打印工作台（`lib/src/ui/`）**：
+  - 宽屏 `>= 600` 左配置右预览、窄屏 `< 600` 全屏预览 + 底部抽屉，纯矢量图标零 Emoji，完整适配 Light/Dark 及 `320×640 @ TextScaler.linear(2.0)` 零溢出。
+
+## [0.2.4] - 2026-12-29
+
+- **图片加载内存安全与鉴权增强（`PDFImageLoader`）**：
+  - 新增可选 `maxImageBytes`（默认 10 MB，支持 HTTP `Content-Length` 与流式分片双重截断防 OOM）、`maxTotalCacheBytes`（默认 50 MB，按 LRU 淘汰最久未使用的非空缓存条目）、`headers`（透传至网络图片请求解决鉴权附件 401/403）及 `imagePreprocessor`（支持业务压缩/缩略图预处理）；
+  - 新增 `cachedBytes`、`cacheEntryCount` 与 `clearCache()` 辅助接口；`dispose()` 同步清理字节缓存；
+  - `PDFImageLoader.isSvg` 改用 `Uint8List.sublistView` 零拷贝读取头部字节，消除 `bytes.take(256).toList()` 拷贝分配。
+- **字体按需加载与释放 & 渲染对齐修复**：
+  - `PDFPrintBuilder.build()` 先校验配置与适配器，并在主题已完整提供 `defaultFont` / `titleFont` / `boldFont` 时跳过冗余 `DefaultTheme.initChineseFont()`；
+  - `DefaultTheme` 新增 `releaseFonts()` 释放静态字体缓存（保留已注册的 `ChineseFontLoader` 以便按需重载，并防并发在途写回竞态）；
+  - 修复 `TextCellRenderer` 写死 `pw.TextAlign.center` 忽略 `context.config.dataAlignment` 的问题，改为按 `dataAlignment.x` 正确映射 `pw.TextAlign`；
+  - `PDFConfig` 新增 `emptyStateText`（默认 `'No modules!'`）及 `DataAdapterConfig` 新增 `imagePlaceholderText`（默认 `'[图片]'`），支持本地化覆盖且保持向后兼容。
+- **测试覆盖补齐**：
+  - 新增 `test/v024_optimizations_test.dart`，覆盖 `TextCellRenderer`、`FooterModule`、`PDFImageLoader`（单图上限/LRU 淘汰/鉴权头/预处理/SVG 零拷贝）、自定义字体跳过默认加载、`DefaultTheme.releaseFonts()` 与可配置空状态/图片占位文案。
+
 ## [0.2.3] - 2026-12-29
 
 - **布局、分页与数据适配高危修复**：

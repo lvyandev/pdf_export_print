@@ -1,0 +1,482 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+import '../ir/print_block.dart';
+import '../ir/print_document.dart';
+import '../ir/print_page_chrome.dart';
+import '../ir/print_page_setup.dart';
+import '../theme/font_registry.dart';
+import '../theme/print_theme.dart';
+import 'block_renderers.dart';
+import 'pdf_image_loader.dart';
+import 'render_context.dart';
+
+/// 声明式企业矢量 PDF 排版引擎。
+///
+/// 核心能力：
+/// - 100% 本地离线中文字体（全量自定义字体时自动跳过内置资源加载）；
+/// - 并发预取全部图片/Logo/手写签名；
+/// - `pw.MultiPage` 真每页页眉/页脚/真页码（`{page}/{pages}`）+ 铺底斜向平铺水印；
+/// - 批量多单据构建 [buildBatch] 严格隔离单条异常并返回结构化 [BatchPrintResult]（免疫 IO-05）。
+class PdfDocumentEngine {
+  const PdfDocumentEngine({
+    this.emptyStateText = '无可打印内容',
+  });
+
+  final String emptyStateText;
+
+  /// 将单份 [PrintDocument] 编译为真矢量 PDF 字节（以 `%PDF-` 开头）。
+  Future<Uint8List> build(
+    PrintDocument document, {
+    PdfImageLoader? imageLoader,
+  }) async {
+    final bool ownsLoader = imageLoader == null;
+    final PdfImageLoader loader = imageLoader ?? PdfImageLoader();
+    try {
+      await _ensureFontsForTheme(document.theme);
+      final Map<String, Uint8List> resolvedImages = await _prefetchDocumentImages(
+        document,
+        loader,
+      );
+
+      final pw.Document pdf = pw.Document(
+        title: document.title,
+        creator: 'pdf_export_print 1.0.0',
+      );
+      _appendDocumentPages(pdf, document, resolvedImages);
+      return await pdf.save();
+    } finally {
+      if (ownsLoader) {
+        loader.dispose();
+      }
+    }
+  }
+
+  /// 批量构建多份单据并合并为多页 PDF（严格免疫 IO-05：逐单隔离异常，明确返回 `complete`/`partial`/`failed`）。
+  Future<BatchPrintResult> buildBatch(
+    List<PrintDocument> documents, {
+    PdfImageLoader? imageLoader,
+    String batchTitle = '批量打印文档',
+  }) async {
+    if (documents.isEmpty) {
+      return const BatchPrintResult(
+        status: BatchPrintStatus.failed,
+        totalCount: 0,
+        succeededIds: <String>[],
+        failures: <BatchPrintItemFailure>[],
+        pdfBytes: null,
+      );
+    }
+
+    final bool ownsLoader = imageLoader == null;
+    final PdfImageLoader loader = imageLoader ?? PdfImageLoader();
+    final List<String> succeededIds = <String>[];
+    final List<BatchPrintItemFailure> failures = <BatchPrintItemFailure>[];
+    final List<({PrintDocument doc, Map<String, Uint8List> images})> validDocs =
+        <({PrintDocument doc, Map<String, Uint8List> images})>[];
+
+    try {
+      // 逐单隔离校验与预试渲染，确保任意单条异常不会污染或静默吞掉整批状态
+      for (int i = 0; i < documents.length; i++) {
+        final PrintDocument doc = documents[i];
+        try {
+          if (doc.visibleBlocks.isEmpty) {
+            throw StateError('文档 "${doc.title}" (${doc.id}) 不包含任何可见打印区块');
+          }
+          await _ensureFontsForTheme(doc.theme);
+          final Map<String, Uint8List> images = await _prefetchDocumentImages(
+            doc,
+            loader,
+          );
+
+          // 独立试构建验证本单不会触发排版/分页异常
+          final pw.Document probe = pw.Document(title: doc.title);
+          _appendDocumentPages(probe, doc, images);
+          await probe.save();
+
+          validDocs.add((doc: doc, images: images));
+          succeededIds.add(doc.id);
+        } catch (error, stackTrace) {
+          failures.add(
+            BatchPrintItemFailure(
+              documentId: doc.id,
+              title: doc.title,
+              index: i,
+              error: error,
+              stackTrace: stackTrace,
+            ),
+          );
+        }
+      }
+
+      if (validDocs.isEmpty) {
+        return BatchPrintResult(
+          status: BatchPrintStatus.failed,
+          totalCount: documents.length,
+          succeededIds: const <String>[],
+          failures: List<BatchPrintItemFailure>.unmodifiable(failures),
+          pdfBytes: null,
+        );
+      }
+
+      final pw.Document merged = pw.Document(
+        title: batchTitle,
+        creator: 'pdf_export_print 1.0.0',
+      );
+      for (final entry in validDocs) {
+        _appendDocumentPages(merged, entry.doc, entry.images);
+      }
+      final Uint8List pdfBytes = await merged.save();
+
+      return BatchPrintResult(
+        status: failures.isEmpty
+            ? BatchPrintStatus.complete
+            : BatchPrintStatus.partial,
+        totalCount: documents.length,
+        succeededIds: List<String>.unmodifiable(succeededIds),
+        failures: List<BatchPrintItemFailure>.unmodifiable(failures),
+        pdfBytes: pdfBytes,
+      );
+    } finally {
+      if (ownsLoader) {
+        loader.dispose();
+      }
+    }
+  }
+
+  Future<void> _ensureFontsForTheme(PrintThemeData theme) async {
+    await PdfFontRegistry.ensureLoaded(
+      hasFullCustomFonts: theme.hasFullCustomFonts,
+    );
+  }
+
+  Future<Map<String, Uint8List>> _prefetchDocumentImages(
+    PrintDocument document,
+    PdfImageLoader loader,
+  ) async {
+    final Set<String> urls = <String>{};
+    for (final PrintBlock block in document.visibleBlocks) {
+      PrintRenderContext.collectImageUrls(block, urls);
+    }
+    if (urls.isNotEmpty) {
+      await loader.prefetch(urls);
+    }
+    final Map<String, Uint8List> map = <String, Uint8List>{};
+    for (final String url in urls) {
+      final Uint8List? bytes = loader.getCached(url);
+      if (bytes != null && bytes.isNotEmpty) {
+        map[url] = bytes;
+      }
+    }
+    return map;
+  }
+
+  void _appendDocumentPages(
+    pw.Document pdf,
+    PrintDocument document,
+    Map<String, Uint8List> resolvedImages,
+  ) {
+    final PrintThemeData theme = document.theme;
+    final pw.Font? regular = theme.regularFont ?? PdfFontRegistry.regularFont;
+    final pw.Font? bold = theme.boldFont ?? PdfFontRegistry.boldFont ?? regular;
+    final pw.Font? titleFont = theme.titleFont ?? bold ?? regular;
+
+    // 若顶层含 PrintRichHtmlBlock 且携带 pageSetupOverride，则尊重模板页面参数
+    PrintPageSetup effectiveSetup = document.pageSetup;
+    for (final PrintBlock block in document.visibleBlocks) {
+      if (block is PrintRichHtmlBlock && block.pageSetupOverride != null) {
+        effectiveSetup = block.pageSetupOverride!;
+        break;
+      }
+    }
+
+    final PrintRenderContext ctx = PrintRenderContext(
+      theme: theme,
+      pageSetup: effectiveSetup,
+      regularFont: regular,
+      boldFont: bold,
+      titleFont: titleFont,
+      resolvedImages: resolvedImages,
+    );
+
+    final Map<String, String> chromeVars = <String, String>{
+      'title': document.title,
+      ...document.chrome.variables,
+    };
+
+    final PdfPageFormat pageFormat = effectiveSetup.toPdfPageFormat();
+    final pw.ThemeData? pdfTheme = regular != null
+        ? pw.ThemeData.withFont(
+            base: regular,
+            bold: bold ?? regular,
+            italic: regular,
+            boldItalic: bold ?? regular,
+          )
+        : null;
+
+    final PrintWatermarkConfig? watermark = document.chrome.watermark;
+    final List<pw.Widget> bodyWidgets = PrintBlockRenderers.renderBlocks(
+      document.visibleBlocks,
+      ctx,
+      allowPageSplit: true,
+    );
+
+    pdf.addPage(
+      pw.MultiPage(
+        maxPages: effectiveSetup.maxPages,
+        pageTheme: pw.PageTheme(
+          pageFormat: pageFormat,
+          theme: pdfTheme,
+          buildBackground: (watermark != null && watermark.isActive)
+              ? (pw.Context pageCtx) => _buildWatermarkLayer(
+                  pageFormat: pageFormat,
+                  config: watermark,
+                  variables: chromeVars,
+                  ctx: ctx,
+                )
+              : null,
+        ),
+        header: (document.chrome.header != null && !document.chrome.header!.isEmpty)
+            ? (pw.Context pageCtx) => _buildChromeSlot(
+                slot: document.chrome.header!,
+                pageNumber: pageCtx.pageNumber,
+                pagesCount: pageCtx.pagesCount,
+                variables: chromeVars,
+                ctx: ctx,
+                isHeader: true,
+              )
+            : null,
+        footer: _shouldRenderFooter(document.chrome)
+            ? (pw.Context pageCtx) => _buildEffectiveFooter(
+                chrome: document.chrome,
+                pageNumber: pageCtx.pageNumber,
+                pagesCount: pageCtx.pagesCount,
+                variables: chromeVars,
+                ctx: ctx,
+              )
+            : null,
+        build: (pw.Context pageCtx) {
+          if (bodyWidgets.isEmpty) {
+            return <pw.Widget>[
+              pw.Center(
+                child: pw.Padding(
+                  padding: const pw.EdgeInsets.symmetric(vertical: 40),
+                  child: pw.Text(
+                    emptyStateText,
+                    style: ctx.textStyle(color: theme.mutedTextColor),
+                  ),
+                ),
+              ),
+            ];
+          }
+          return bodyWidgets;
+        },
+      ),
+    );
+  }
+
+  bool _shouldRenderFooter(PrintPageChrome chrome) {
+    return chrome.showPageNumbers ||
+        (chrome.footer != null && !chrome.footer!.isEmpty);
+  }
+
+  pw.Widget _buildEffectiveFooter({
+    required PrintPageChrome chrome,
+    required int pageNumber,
+    required int pagesCount,
+    required Map<String, String> variables,
+    required PrintRenderContext ctx,
+  }) {
+    PrintHeaderFooterSlot slot =
+        chrome.footer ?? const PrintHeaderFooterSlot(showDivider: true);
+    if (chrome.showPageNumbers) {
+      final String pageText = PrintHeaderFooterSlot.resolveTemplate(
+        chrome.pageNumberTemplate,
+        pageNumber: pageNumber,
+        pagesCount: pagesCount,
+        variables: variables,
+      );
+      slot = switch (chrome.pageNumberAlignment) {
+        PrintTextAlignment.left => slot.copyWith(
+          left: (slot.left == null || slot.left!.isEmpty) ? pageText : slot.left,
+        ),
+        PrintTextAlignment.center => slot.copyWith(
+          center:
+              (slot.center == null || slot.center!.isEmpty)
+                  ? pageText
+                  : slot.center,
+        ),
+        PrintTextAlignment.right => slot.copyWith(
+          right:
+              (slot.right == null || slot.right!.isEmpty)
+                  ? pageText
+                  : slot.right,
+        ),
+      };
+    }
+
+    return _buildChromeSlot(
+      slot: slot,
+      pageNumber: pageNumber,
+      pagesCount: pagesCount,
+      variables: variables,
+      ctx: ctx,
+      isHeader: false,
+    );
+  }
+
+  pw.Widget _buildChromeSlot({
+    required PrintHeaderFooterSlot slot,
+    required int pageNumber,
+    required int pagesCount,
+    required Map<String, String> variables,
+    required PrintRenderContext ctx,
+    required bool isHeader,
+  }) {
+    String? resolve(String? raw) {
+      if (raw == null || raw.trim().isEmpty) return null;
+      return PrintHeaderFooterSlot.resolveTemplate(
+        raw,
+        pageNumber: pageNumber,
+        pagesCount: pagesCount,
+        variables: variables,
+      );
+    }
+
+    final String? left = resolve(slot.left);
+    final String? center = resolve(slot.center);
+    final String? right = resolve(slot.right);
+    final PdfColor color =
+        PrintThemeData.parseCssColor(slot.colorHex) ?? ctx.theme.mutedTextColor;
+    final pw.TextStyle style = ctx.textStyle(
+      fontSize: slot.fontSize ?? ctx.theme.footerFontSize - 0.5,
+      color: color,
+    );
+
+    final pw.Widget row = pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.center,
+      children: <pw.Widget>[
+        pw.Expanded(
+          child: left != null
+              ? pw.Text(left, style: style, textAlign: pw.TextAlign.left)
+              : pw.SizedBox(),
+        ),
+        pw.Expanded(
+          child: center != null
+              ? pw.Text(center, style: style, textAlign: pw.TextAlign.center)
+              : pw.SizedBox(),
+        ),
+        pw.Expanded(
+          child: right != null
+              ? pw.Text(right, style: style, textAlign: pw.TextAlign.right)
+              : pw.SizedBox(),
+        ),
+      ],
+    );
+
+    return pw.Container(
+      margin: isHeader
+          ? const pw.EdgeInsets.only(bottom: 8)
+          : const pw.EdgeInsets.only(top: 8),
+      padding: isHeader
+          ? const pw.EdgeInsets.only(bottom: 4)
+          : const pw.EdgeInsets.only(top: 4),
+      decoration: slot.showDivider
+          ? pw.BoxDecoration(
+              border: isHeader
+                  ? pw.Border(
+                      bottom: pw.BorderSide(
+                        color: ctx.theme.dividerColor,
+                        width: 0.5,
+                      ),
+                    )
+                  : pw.Border(
+                      top: pw.BorderSide(
+                        color: ctx.theme.dividerColor,
+                        width: 0.5,
+                      ),
+                    ),
+            )
+          : null,
+      child: row,
+    );
+  }
+
+  pw.Widget _buildWatermarkLayer({
+    required PdfPageFormat pageFormat,
+    required PrintWatermarkConfig config,
+    required Map<String, String> variables,
+    required PrintRenderContext ctx,
+  }) {
+    final List<String> lines = config.resolveLines(variables);
+    if (lines.isEmpty) return pw.SizedBox();
+
+    final PdfColor baseColor =
+        PrintThemeData.parseCssColor(config.colorHex) ??
+        const PdfColor.fromInt(0xFF64748B);
+    final double radians = config.angleDegrees * math.pi / 180.0;
+
+    final pw.Widget stamp = pw.Opacity(
+      opacity: config.opacity.clamp(0.02, 0.6),
+      child: pw.Transform.rotate(
+        angle: radians,
+        child: pw.Column(
+          mainAxisSize: pw.MainAxisSize.min,
+          children: <pw.Widget>[
+            pw.Text(
+              lines.first,
+              style: ctx.textStyle(
+                fontSize: config.fontSize,
+                bold: true,
+                color: baseColor,
+              ),
+            ),
+            if (lines.length > 1)
+              pw.Padding(
+                padding: const pw.EdgeInsets.only(top: 2),
+                child: pw.Text(
+                  lines[1],
+                  style: ctx.textStyle(
+                    fontSize: (config.fontSize * 0.62).clamp(7.0, 24.0),
+                    color: baseColor,
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+
+    if (!config.tiled) {
+      return pw.FullPage(
+        ignoreMargins: true,
+        child: pw.Center(child: stamp),
+      );
+    }
+
+    final int cols = math.max(
+      1,
+      (pageFormat.width / config.horizontalGap).ceil(),
+    );
+    final int rows = math.max(
+      1,
+      (pageFormat.height / config.verticalGap).ceil(),
+    );
+
+    return pw.FullPage(
+      ignoreMargins: true,
+      child: pw.Column(
+        mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+        children: List<pw.Widget>.generate(rows, (int r) {
+          return pw.Row(
+            mainAxisAlignment: pw.MainAxisAlignment.spaceEvenly,
+            children: List<pw.Widget>.generate(cols, (int c) => stamp),
+          );
+        }),
+      ),
+    );
+  }
+}

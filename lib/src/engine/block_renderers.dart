@@ -1,0 +1,1193 @@
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+
+import '../formatters/print_formatters.dart';
+import '../ir/print_block.dart';
+import '../ir/print_cell.dart';
+import '../ir/print_page_chrome.dart';
+import '../theme/print_theme.dart';
+import 'pdf_image_loader.dart';
+import 'render_context.dart';
+import 'span_grid_renderer.dart';
+
+/// 各 [PrintBlock] 专用矢量渲染器集合。
+class PrintBlockRenderers {
+  const PrintBlockRenderers._();
+
+  /// 将一组 [PrintBlock] 渲染为 `package:pdf` 组件列表（供 `pw.MultiPage` 或嵌套单元格使用）。
+  static List<pw.Widget> renderBlocks(
+    List<PrintBlock> blocks,
+    PrintRenderContext ctx, {
+    bool allowPageSplit = true,
+  }) {
+    final List<pw.Widget> widgets = <pw.Widget>[];
+    for (int i = 0; i < blocks.length; i++) {
+      final PrintBlock block = blocks[i];
+      if (!block.visible) continue;
+
+      final List<pw.Widget> rendered = _renderSingleBlock(
+        block,
+        ctx,
+        allowPageSplit: allowPageSplit,
+      );
+      if (rendered.isEmpty) continue;
+
+      if (widgets.isNotEmpty &&
+          block is! PrintPageBreakBlock &&
+          block is! PrintDividerBlock) {
+        widgets.add(pw.SizedBox(height: ctx.theme.blockSpacing));
+      }
+      widgets.addAll(rendered);
+    }
+    return widgets;
+  }
+
+  static List<pw.Widget> _renderSingleBlock(
+    PrintBlock block,
+    PrintRenderContext ctx, {
+    required bool allowPageSplit,
+  }) {
+    switch (block) {
+      case PrintHeaderBlock():
+        return <pw.Widget>[_renderHeader(block, ctx)];
+      case PrintSectionBlock():
+        return <pw.Widget>[_renderSection(block, ctx)];
+      case PrintGridBlock():
+        return _renderGrid(block, ctx, allowPageSplit: allowPageSplit);
+      case PrintTableBlock():
+        return _renderTable(block, ctx, allowPageSplit: allowPageSplit);
+      case PrintApprovalBlock():
+        return _renderApproval(block, ctx, allowPageSplit: allowPageSplit);
+      case PrintGalleryBlock():
+        return _renderGallery(block, ctx);
+      case PrintFooterBlock():
+        return <pw.Widget>[_renderFooter(block, ctx)];
+      case PrintSpanGridBlock():
+        return <pw.Widget>[
+          SpanGridRenderer.render(
+            block: block,
+            renderContext: ctx,
+            nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+                renderBlocks(nested, ctx, allowPageSplit: split),
+            allowPageSplit: allowPageSplit,
+          ),
+        ];
+      case PrintRichHtmlBlock():
+        return renderBlocks(
+          block.blocks,
+          ctx,
+          allowPageSplit: allowPageSplit,
+        );
+      case PrintParagraphBlock():
+        return <pw.Widget>[_renderParagraph(block, ctx)];
+      case PrintDividerBlock():
+        return <pw.Widget>[_renderDivider(block, ctx)];
+      case PrintPageBreakBlock():
+        return allowPageSplit ? <pw.Widget>[pw.NewPage()] : const <pw.Widget>[];
+    }
+  }
+
+  static pw.Widget _renderHeader(
+    PrintHeaderBlock block,
+    PrintRenderContext ctx,
+  ) {
+    final Uint8List? logoBytes =
+        block.logo != null ? ctx.resolveImageBytes(block.logo!) : null;
+    final bool hasLogo = logoBytes != null && logoBytes.isNotEmpty;
+    final bool hasBarcode =
+        block.barcode != null && block.barcode!.data.trim().isNotEmpty;
+
+    final pw.Widget titleColumn = pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.center,
+      mainAxisSize: pw.MainAxisSize.min,
+      children: <pw.Widget>[
+        if (block.companyName != null && block.companyName!.trim().isNotEmpty)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(bottom: 2),
+            child: pw.Text(
+              block.companyName!,
+              textAlign: pw.TextAlign.center,
+              style: ctx.textStyle(
+                fontSize: ctx.theme.subtitleFontSize,
+                bold: true,
+                color: ctx.theme.mutedTextColor,
+              ),
+            ),
+          ),
+        pw.Text(
+          block.title,
+          textAlign: pw.TextAlign.center,
+          style: ctx.titleStyle(),
+        ),
+        if (block.subtitle != null && block.subtitle!.trim().isNotEmpty)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(top: 3),
+            child: pw.Text(
+              block.subtitle!,
+              textAlign: pw.TextAlign.center,
+              style: ctx.textStyle(
+                fontSize: ctx.theme.subtitleFontSize,
+                color: ctx.theme.mutedTextColor,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    final pw.Widget topRow = pw.Row(
+      crossAxisAlignment: pw.CrossAxisAlignment.center,
+      children: <pw.Widget>[
+        if (hasLogo)
+          pw.Container(
+            width: block.logo!.width ?? 72,
+            height: block.logo!.height ?? 36,
+            alignment: pw.Alignment.centerLeft,
+            child: PdfImageLoader.buildImageWidget(
+              block.logo!.url ?? block.logo!.name ?? '',
+              logoBytes,
+              fit: pw.BoxFit.contain,
+            ),
+          )
+        else if (hasBarcode)
+          pw.SizedBox(width: block.barcode!.width),
+        pw.Expanded(child: titleColumn),
+        if (hasBarcode)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(left: 8),
+            child: ctx.buildBarcodeWidget(block.barcode!),
+          )
+        else if (hasLogo)
+          pw.SizedBox(width: block.logo!.width ?? 72),
+      ],
+    );
+
+    final List<PrintGridItem> visibleMeta =
+        block.metaItems.where((PrintGridItem e) => e.effectiveVisible).toList();
+
+    return pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      mainAxisSize: pw.MainAxisSize.min,
+      children: <pw.Widget>[
+        topRow,
+        if (visibleMeta.isNotEmpty)
+          pw.Padding(
+            padding: const pw.EdgeInsets.only(top: 6),
+            child: pw.Wrap(
+              spacing: 14,
+              runSpacing: 4,
+              alignment: pw.WrapAlignment.spaceBetween,
+              children: visibleMeta.map((PrintGridItem item) {
+                return pw.Text(
+                  '${item.label}：${item.value.plainText}',
+                  style: ctx.textStyle(
+                    fontSize: ctx.theme.footerFontSize,
+                    color: ctx.theme.mutedTextColor,
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        if (block.showBottomDivider) ...<pw.Widget>[
+          pw.SizedBox(height: 6),
+          if (ctx.theme.headerDoubleLine) ...<pw.Widget>[
+            pw.Container(height: 1.6, color: ctx.theme.dividerColor),
+            pw.SizedBox(height: 1.8),
+            pw.Container(height: 0.6, color: ctx.theme.dividerColor),
+          ] else
+            pw.Container(height: 0.8, color: ctx.theme.dividerColor),
+        ],
+      ],
+    );
+  }
+
+  static pw.Widget _renderSection(
+    PrintSectionBlock block,
+    PrintRenderContext ctx,
+  ) {
+    if (ctx.theme.sectionAccentBar) {
+      return pw.Container(
+        padding: const pw.EdgeInsets.symmetric(vertical: 3),
+        child: pw.Row(
+          crossAxisAlignment: pw.CrossAxisAlignment.center,
+          children: <pw.Widget>[
+            pw.Container(
+              width: 3,
+              height: ctx.scaledFont(ctx.theme.sectionFontSize) + 2,
+              decoration: pw.BoxDecoration(
+                color: ctx.theme.accentColor,
+                borderRadius: const pw.BorderRadius.all(pw.Radius.circular(1.5)),
+              ),
+            ),
+            pw.SizedBox(width: 6),
+            pw.Text(
+              block.title,
+              style: ctx.textStyle(
+                fontSize: ctx.theme.sectionFontSize,
+                bold: true,
+                color: ctx.theme.textColor,
+              ),
+            ),
+            if (block.subtitle != null && block.subtitle!.trim().isNotEmpty) ...<pw.Widget>[
+              pw.SizedBox(width: 8),
+              pw.Text(
+                block.subtitle!,
+                style: ctx.textStyle(
+                  fontSize: ctx.theme.footerFontSize,
+                  color: ctx.theme.mutedTextColor,
+                ),
+              ),
+            ],
+          ],
+        ),
+      );
+    }
+
+    return pw.Container(
+      width: double.infinity,
+      padding: const pw.EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: pw.BoxDecoration(
+        color: ctx.theme.sectionBgColor,
+        border: ctx.theme.sectionBgColor == null
+            ? pw.Border(
+                bottom: pw.BorderSide(
+                  color: ctx.theme.dividerColor,
+                  width: 0.8,
+                ),
+              )
+            : null,
+      ),
+      child: pw.Text(
+        block.title,
+        style: ctx.textStyle(
+          fontSize: ctx.theme.sectionFontSize,
+          bold: true,
+          color: ctx.theme.textColor,
+        ),
+      ),
+    );
+  }
+
+  static List<pw.Widget> _renderGrid(
+    PrintGridBlock block,
+    PrintRenderContext ctx, {
+    required bool allowPageSplit,
+  }) {
+    final List<PrintGridItem> visibleItems =
+        block.items.where((PrintGridItem e) => e.effectiveVisible).toList();
+    if (visibleItems.isEmpty) return const <pw.Widget>[];
+
+    final int totalGridCols = block.columns.clamp(1, 24);
+    final List<PrintSpanGridRow> gridRows = <PrintSpanGridRow>[];
+    final String? labelBgHex = _pdfColorToHex(ctx.theme.labelBgColor);
+
+    // 将 24 栅格项按行装填，每项拆成 label 格 + value 格（使用 24 单位精确宽度）
+    List<PrintSpanGridCell> currentRowCells = <PrintSpanGridCell>[];
+    int usedSpan = 0;
+
+    void flushRow() {
+      if (currentRowCells.isEmpty) return;
+      if (usedSpan < totalGridCols && block.fillEmptyRowCells) {
+        currentRowCells.add(
+          PrintSpanGridCell(
+            value: const PrintTextCell(''),
+            colSpan: totalGridCols - usedSpan,
+            hasBorder: block.showBorder,
+          ),
+        );
+      }
+      gridRows.add(PrintSpanGridRow(cells: currentRowCells));
+      currentRowCells = <PrintSpanGridCell>[];
+      usedSpan = 0;
+    }
+
+    for (final PrintGridItem item in visibleItems) {
+      final int itemSpan = item.span.clamp(1, totalGridCols);
+      if (usedSpan + itemSpan > totalGridCols) {
+        flushRow();
+      }
+
+      final double ratio =
+          (item.labelWidthRatio ?? block.labelWidthRatio).clamp(0.15, 0.65);
+
+      if (itemSpan >= 3 && item.label.isNotEmpty) {
+        final int labelCols =
+            math.max(1, math.min(itemSpan - 1, (itemSpan * ratio).round()));
+        final int valueCols = itemSpan - labelCols;
+
+        currentRowCells.add(
+          PrintSpanGridCell(
+            value: PrintTextCell(
+              item.label,
+              bold: item.labelBold,
+              alignment: PrintTextAlignment.left,
+            ),
+            colSpan: labelCols,
+            rowSpan: item.rowSpan,
+            backgroundColorHex: labelBgHex,
+            textColorHex: ctx.theme.labelBgColor == null
+                ? _pdfColorToHex(ctx.theme.mutedTextColor)
+                : null,
+            hasBorder: block.showBorder,
+            alignment: PrintTextAlignment.left,
+          ),
+        );
+        currentRowCells.add(
+          PrintSpanGridCell(
+            value: item.value,
+            colSpan: valueCols,
+            rowSpan: item.rowSpan,
+            hasBorder: block.showBorder,
+            alignment: item.alignment ?? PrintTextAlignment.left,
+          ),
+        );
+      } else {
+        final String combined =
+            item.label.isEmpty
+                ? item.value.plainText
+                : '${item.label}：${item.value.plainText}';
+        currentRowCells.add(
+          PrintSpanGridCell(
+            value: PrintTextCell(combined, alignment: item.alignment),
+            colSpan: itemSpan,
+            rowSpan: item.rowSpan,
+            hasBorder: block.showBorder,
+            alignment: item.alignment ?? PrintTextAlignment.left,
+          ),
+        );
+      }
+
+      usedSpan += itemSpan;
+      if (usedSpan >= totalGridCols) {
+        flushRow();
+      }
+    }
+    flushRow();
+
+    final PrintSpanGridBlock spanBlock = PrintSpanGridBlock(
+      id: '${block.id}_span',
+      columnWeights: List<double>.filled(totalGridCols, 1.0),
+      rows: gridRows,
+      showBorder: block.showBorder,
+      repeatHeader: false,
+    );
+
+    final List<pw.Widget> out = <pw.Widget>[];
+    if (block.showTitle && block.title != null && block.title!.trim().isNotEmpty) {
+      out.add(
+        _renderSection(
+          PrintSectionBlock(id: '${block.id}_title', title: block.title!),
+          ctx,
+        ),
+      );
+      out.add(pw.SizedBox(height: 4));
+    }
+
+    out.add(
+      SpanGridRenderer.render(
+        block: spanBlock,
+        renderContext: ctx,
+        nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+            renderBlocks(nested, ctx, allowPageSplit: split),
+        allowPageSplit: allowPageSplit,
+        defaultFontSize: ctx.theme.baseFontSize,
+        drawVerticalLines: ctx.theme.gridVerticalLines,
+        drawHorizontalLines: ctx.theme.gridHorizontalLines,
+        drawOuterBorder: ctx.theme.gridOuterBorder,
+      ),
+    );
+    return out;
+  }
+
+  static List<pw.Widget> _renderTable(
+    PrintTableBlock block,
+    PrintRenderContext ctx, {
+    required bool allowPageSplit,
+  }) {
+    final List<PrintTableColumn> visibleCols =
+        block.columns.where((PrintTableColumn c) => c.effectiveVisible).toList();
+    if (visibleCols.isEmpty) return const <pw.Widget>[];
+
+    final List<double> weights = <double>[
+      if (block.showIndexColumn) block.indexColumnWidthFlex,
+      ...visibleCols.map((PrintTableColumn c) => c.widthFlex > 0 ? c.widthFlex : 1.0),
+    ];
+
+    final List<PrintSpanGridRow> gridRows = <PrintSpanGridRow>[];
+    final String? headerBgHex = _pdfColorToHex(ctx.theme.tableHeaderBgColor);
+    final String? stripeBgHex = _pdfColorToHex(ctx.theme.tableStripeColor);
+    final String? summaryBgHex = _pdfColorToHex(ctx.theme.tableSummaryBgColor);
+
+    // 1. 构建单层或双层分组表头（支持 colspan / rowspan）
+    final bool hasEffectiveGroups = block.headerGroups.any(
+      (PrintTableHeaderGroup g) => g.columnKeys.any(
+        (String k) => visibleCols.any((PrintTableColumn c) => c.key == k),
+      ),
+    );
+
+    if (hasEffectiveGroups) {
+      final List<PrintSpanGridCell> topRowCells = <PrintSpanGridCell>[];
+      final List<PrintSpanGridCell> subRowCells = <PrintSpanGridCell>[];
+
+      if (block.showIndexColumn) {
+        topRowCells.add(
+          PrintSpanGridCell(
+            value: PrintTextCell(
+              block.indexColumnTitle,
+              bold: true,
+              alignment: PrintTextAlignment.center,
+            ),
+            rowSpan: 2,
+            isHeader: true,
+            backgroundColorHex: headerBgHex,
+            alignment: PrintTextAlignment.center,
+            hasBorder: block.showBorder,
+          ),
+        );
+      }
+
+      // 将列按连续所属分组归并
+      int idx = 0;
+      while (idx < visibleCols.length) {
+        final PrintTableColumn col = visibleCols[idx];
+        final PrintTableHeaderGroup? group = _findHeaderGroup(
+          col.key,
+          block.headerGroups,
+        );
+        if (group == null) {
+          topRowCells.add(
+            PrintSpanGridCell(
+              value: PrintTextCell(
+                col.title,
+                bold: true,
+                alignment: PrintTextAlignment.center,
+              ),
+              rowSpan: 2,
+              isHeader: true,
+              backgroundColorHex: headerBgHex,
+              alignment: PrintTextAlignment.center,
+              hasBorder: block.showBorder,
+            ),
+          );
+          idx++;
+        } else {
+          int spanCount = 0;
+          while (idx + spanCount < visibleCols.length &&
+              identical(
+                _findHeaderGroup(
+                  visibleCols[idx + spanCount].key,
+                  block.headerGroups,
+                ),
+                group,
+              )) {
+            final PrintTableColumn childCol = visibleCols[idx + spanCount];
+            subRowCells.add(
+              PrintSpanGridCell(
+                value: PrintTextCell(
+                  childCol.title,
+                  bold: true,
+                  alignment: PrintTextAlignment.center,
+                ),
+                isHeader: true,
+                backgroundColorHex: headerBgHex,
+                alignment: PrintTextAlignment.center,
+                hasBorder: block.showBorder,
+              ),
+            );
+            spanCount++;
+          }
+          topRowCells.add(
+            PrintSpanGridCell(
+              value: PrintTextCell(
+                group.title,
+                bold: true,
+                alignment: group.alignment,
+              ),
+              colSpan: spanCount,
+              isHeader: true,
+              backgroundColorHex: headerBgHex,
+              alignment: group.alignment,
+              hasBorder: block.showBorder,
+            ),
+          );
+          idx += spanCount;
+        }
+      }
+
+      gridRows.add(PrintSpanGridRow(cells: topRowCells, isHeader: true));
+      gridRows.add(PrintSpanGridRow(cells: subRowCells, isHeader: true));
+    } else {
+      gridRows.add(
+        PrintSpanGridRow(
+          isHeader: true,
+          cells: <PrintSpanGridCell>[
+            if (block.showIndexColumn)
+              PrintSpanGridCell(
+                value: PrintTextCell(
+                  block.indexColumnTitle,
+                  bold: true,
+                  alignment: PrintTextAlignment.center,
+                ),
+                isHeader: true,
+                backgroundColorHex: headerBgHex,
+                alignment: PrintTextAlignment.center,
+                hasBorder: block.showBorder,
+              ),
+            for (final PrintTableColumn col in visibleCols)
+              PrintSpanGridCell(
+                value: PrintTextCell(
+                  col.title,
+                  bold: true,
+                  alignment: PrintTextAlignment.center,
+                ),
+                isHeader: true,
+                backgroundColorHex: headerBgHex,
+                alignment: PrintTextAlignment.center,
+                hasBorder: block.showBorder,
+              ),
+          ],
+        ),
+      );
+    }
+
+    // 2. 数据行或空态行
+    if (block.rows.isEmpty) {
+      gridRows.add(
+        PrintSpanGridRow(
+          cells: <PrintSpanGridCell>[
+            PrintSpanGridCell(
+              value: PrintTextCell(
+                block.emptyText,
+                alignment: PrintTextAlignment.center,
+                colorHex: _pdfColorToHex(ctx.theme.mutedTextColor),
+              ),
+              colSpan: weights.length,
+              alignment: PrintTextAlignment.center,
+              hasBorder: block.showBorder,
+            ),
+          ],
+        ),
+      );
+    } else {
+      for (int r = 0; r < block.rows.length; r++) {
+        final PrintTableRow row = block.rows[r];
+        final String? rowBg =
+            (block.striped && r.isOdd) ? stripeBgHex : null;
+        gridRows.add(
+          PrintSpanGridRow(
+            cells: <PrintSpanGridCell>[
+              if (block.showIndexColumn)
+                PrintSpanGridCell(
+                  value: PrintTextCell(
+                    '${r + 1}',
+                    alignment: PrintTextAlignment.center,
+                  ),
+                  backgroundColorHex: rowBg,
+                  alignment: PrintTextAlignment.center,
+                  hasBorder: block.showBorder,
+                ),
+              for (final PrintTableColumn col in visibleCols)
+                PrintSpanGridCell(
+                  value: row.cells[col.key] ?? const PrintTextCell(''),
+                  backgroundColorHex: rowBg,
+                  alignment: col.alignment,
+                  hasBorder: block.showBorder,
+                ),
+            ],
+          ),
+        );
+      }
+    }
+
+    // 3. 合计行（使用定点 BigInt 缩放算术彻底杜绝浮点误差）
+    if (block.showSummaryRow && block.rows.isNotEmpty) {
+      final List<PrintSpanGridCell> summaryCells = <PrintSpanGridCell>[];
+      if (block.showIndexColumn) {
+        summaryCells.add(
+          PrintSpanGridCell(
+            value: PrintTextCell(
+              block.summaryRowTitle,
+              bold: true,
+              alignment: PrintTextAlignment.center,
+            ),
+            backgroundColorHex: summaryBgHex,
+            alignment: PrintTextAlignment.center,
+            hasBorder: block.showBorder,
+          ),
+        );
+      }
+      for (int c = 0; c < visibleCols.length; c++) {
+        final PrintTableColumn col = visibleCols[c];
+        String text = '';
+        if (!block.showIndexColumn && c == 0 && !col.enableSummary) {
+          text = block.summaryRowTitle;
+        } else if (col.enableSummary) {
+          text = computeFixedPointSummary(col, block.rows);
+        }
+        summaryCells.add(
+          PrintSpanGridCell(
+            value: PrintTextCell(text, bold: true, alignment: col.alignment),
+            backgroundColorHex: summaryBgHex,
+            alignment: col.alignment,
+            hasBorder: block.showBorder,
+          ),
+        );
+      }
+      gridRows.add(PrintSpanGridRow(cells: summaryCells));
+    }
+
+    final PrintSpanGridBlock spanBlock = PrintSpanGridBlock(
+      id: '${block.id}_span',
+      columnWeights: weights,
+      rows: gridRows,
+      showBorder: block.showBorder,
+      repeatHeader: block.repeatHeader,
+      roundedOuterBorder: ctx.theme.tableRoundedOuterBorder,
+    );
+
+    final List<pw.Widget> out = <pw.Widget>[];
+    if (block.showTitle && block.title != null && block.title!.trim().isNotEmpty) {
+      out.add(
+        _renderSection(
+          PrintSectionBlock(id: '${block.id}_title', title: block.title!),
+          ctx,
+        ),
+      );
+      out.add(pw.SizedBox(height: 4));
+    }
+    out.add(
+      SpanGridRenderer.render(
+        block: spanBlock,
+        renderContext: ctx,
+        nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+            renderBlocks(nested, ctx, allowPageSplit: split),
+        allowPageSplit: allowPageSplit,
+        defaultFontSize: ctx.theme.tableFontSize,
+      ),
+    );
+    return out;
+  }
+
+  static PrintTableHeaderGroup? _findHeaderGroup(
+    String colKey,
+    List<PrintTableHeaderGroup> groups,
+  ) {
+    for (final PrintTableHeaderGroup g in groups) {
+      if (g.columnKeys.contains(colKey)) return g;
+    }
+    return null;
+  }
+
+  /// 使用定点 `BigInt`（精度 `10^6`）计算子表合计，彻底消除 IEEE-754 浮点舍入误差（如 `0.1 + 0.2 == 0.30`）。
+  static String computeFixedPointSummary(
+    PrintTableColumn col,
+    List<PrintTableRow> rows,
+  ) {
+    if (col.summaryMode == PrintSummaryMode.custom) {
+      return col.customSummaryText ?? '';
+    }
+    if (col.summaryMode == PrintSummaryMode.count) {
+      return '${col.summaryPrefix ?? ''}${rows.length}${col.summarySuffix ?? ''}';
+    }
+
+    const int internalScale = 6;
+    final List<BigInt> scaledValues = <BigInt>[];
+    for (final PrintTableRow row in rows) {
+      Object? raw = row.rawValues[col.key];
+      if (raw == null) {
+        final PrintCellValue? cell = row.cells[col.key];
+        if (cell is PrintNumberCell) {
+          raw = cell.value ?? cell.plainText;
+        } else if (cell != null) {
+          raw = cell.plainText;
+        }
+      }
+      final BigInt? scaled = _parseDecimalToScaledBigInt(raw, internalScale);
+      if (scaled != null) {
+        scaledValues.add(scaled);
+      }
+    }
+
+    if (scaledValues.isEmpty) return '';
+
+    BigInt resultScaled;
+    switch (col.summaryMode) {
+      case PrintSummaryMode.sum:
+        resultScaled = scaledValues.fold<BigInt>(
+          BigInt.zero,
+          (BigInt a, BigInt b) => a + b,
+        );
+      case PrintSummaryMode.average:
+        final BigInt sum = scaledValues.fold<BigInt>(
+          BigInt.zero,
+          (BigInt a, BigInt b) => a + b,
+        );
+        resultScaled = _divideRoundHalfUp(sum, BigInt.from(scaledValues.length));
+      case PrintSummaryMode.min:
+        resultScaled = scaledValues.reduce((BigInt a, BigInt b) => a < b ? a : b);
+      case PrintSummaryMode.max:
+        resultScaled = scaledValues.reduce((BigInt a, BigInt b) => a > b ? a : b);
+      case PrintSummaryMode.count:
+      case PrintSummaryMode.custom:
+        resultScaled = BigInt.zero;
+    }
+
+    final String decimalStr = _formatScaledBigInt(
+      resultScaled,
+      internalScale: internalScale,
+      precision: col.summaryPrecision.clamp(0, 6),
+      useThousands: col.useThousandsInSummary,
+    );
+    return '${col.summaryPrefix ?? ''}$decimalStr${col.summarySuffix ?? ''}';
+  }
+
+  static BigInt? _parseDecimalToScaledBigInt(Object? raw, int scale) {
+    if (raw == null) return null;
+    String s;
+    if (raw is int) {
+      return BigInt.from(raw) * _pow10(scale);
+    } else if (raw is num) {
+      if (!raw.isFinite) return null;
+      s = raw.toString();
+    } else {
+      s = raw.toString().trim().replaceAll(',', '');
+      // 去掉常见货币前缀符号
+      s = s.replaceAll(RegExp(r'^[¥￥$€£]+'), '').trim();
+    }
+    if (s.isEmpty) return null;
+
+    final RegExpMatch? m = RegExp(r'^([+-]?)(\d+)(?:\.(\d+))?$').firstMatch(s);
+    if (m == null) {
+      final num? parsed = num.tryParse(s);
+      if (parsed == null || !parsed.isFinite) return null;
+      return _parseDecimalToScaledBigInt(parsed.toStringAsFixed(scale), scale);
+    }
+
+    final bool neg = m.group(1) == '-';
+    final BigInt intPart = BigInt.parse(m.group(2)!);
+    final String fracRaw = m.group(3) ?? '';
+    BigInt fracPart;
+    BigInt carry = BigInt.zero;
+    if (fracRaw.length <= scale) {
+      fracPart = BigInt.parse(fracRaw.padRight(scale, '0'));
+    } else {
+      fracPart = BigInt.parse(fracRaw.substring(0, scale));
+      final int nextDigit = int.parse(fracRaw.substring(scale, scale + 1));
+      if (nextDigit >= 5) {
+        fracPart += BigInt.one;
+        final BigInt factor = _pow10(scale);
+        if (fracPart >= factor) {
+          fracPart -= factor;
+          carry = BigInt.one;
+        }
+      }
+    }
+
+    final BigInt total = (intPart + carry) * _pow10(scale) + fracPart;
+    return neg ? -total : total;
+  }
+
+  static BigInt _divideRoundHalfUp(BigInt numerator, BigInt divisor) {
+    final bool negative = numerator.isNegative != divisor.isNegative;
+    final BigInt a = numerator.abs();
+    final BigInt b = divisor.abs();
+    BigInt q = a ~/ b;
+    final BigInt rem = a % b;
+    if (rem * BigInt.two >= b) {
+      q += BigInt.one;
+    }
+    return negative ? -q : q;
+  }
+
+  static String _formatScaledBigInt(
+    BigInt value, {
+    required int internalScale,
+    required int precision,
+    required bool useThousands,
+  }) {
+    final int shift = internalScale - precision;
+    final BigInt rounded =
+        shift > 0 ? _divideRoundHalfUp(value, _pow10(shift)) : value * _pow10(-shift);
+    final bool negative = rounded.isNegative;
+    final BigInt absVal = rounded.abs();
+    final BigInt factor = _pow10(precision);
+    final BigInt intPart = precision == 0 ? absVal : absVal ~/ factor;
+    final BigInt fracPart = precision == 0 ? BigInt.zero : absVal % factor;
+
+    String intStr = intPart.toString();
+    if (useThousands) {
+      intStr = intStr.replaceAllMapped(
+        RegExp(r'\B(?=(\d{3})+(?!\d))'),
+        (Match _) => ',',
+      );
+    }
+    final String sign = (negative && absVal > BigInt.zero) ? '-' : '';
+    if (precision == 0) {
+      return '$sign$intStr';
+    }
+    final String fracStr = fracPart.toString().padLeft(precision, '0');
+    return '$sign$intStr.$fracStr';
+  }
+
+  static BigInt _pow10(int exp) {
+    BigInt result = BigInt.one;
+    final BigInt ten = BigInt.from(10);
+    for (int i = 0; i < exp; i++) {
+      result *= ten;
+    }
+    return result;
+  }
+
+  static List<pw.Widget> _renderApproval(
+    PrintApprovalBlock block,
+    PrintRenderContext ctx, {
+    required bool allowPageSplit,
+  }) {
+    final List<PrintApprovalColumn> visibleCols =
+        block.columns.where((PrintApprovalColumn c) => c.visible).toList();
+    if (visibleCols.isEmpty) return const <pw.Widget>[];
+
+    final List<PrintTableColumn> tableCols = visibleCols
+        .map(
+          (PrintApprovalColumn c) => PrintTableColumn(
+            key: c.key,
+            title: c.title,
+            widthFlex: c.widthFlex,
+            alignment: c.alignment,
+          ),
+        )
+        .toList();
+
+    final List<PrintTableRow> rows = <PrintTableRow>[];
+    for (int i = 0; i < block.records.length; i++) {
+      final PrintApprovalRecord rec = block.records[i];
+      final String actionText =
+          (rec.actionLabel != null && rec.actionLabel!.trim().isNotEmpty)
+              ? rec.actionLabel!
+              : PrintFormatters.approvalActionLabel(rec.actionCode);
+      final String timeText = rec.time == null
+          ? ''
+          : PrintFormatters.formatDate(rec.time, pattern: 'yyyy-MM-dd HH:mm:ss');
+
+      rows.add(
+        PrintTableRow(
+          cells: <String, PrintCellValue>{
+            'index': PrintTextCell('${i + 1}', alignment: PrintTextAlignment.center),
+            'nodeName': PrintTextCell(rec.nodeName),
+            'approver': PrintTextCell(rec.approver),
+            'time': PrintTextCell(timeText),
+            'action': PrintTextCell(
+              actionText,
+              alignment: PrintTextAlignment.center,
+            ),
+            'opinion': PrintTextCell(rec.opinion ?? ''),
+            'signature': PrintSignatureCell(
+              rec.signature,
+              signerName: rec.signature == null ? rec.approver : null,
+            ),
+            for (final MapEntry<String, Object?> extra in rec.extra.entries)
+              extra.key: PrintTextCell.fromDynamic(extra.value),
+          },
+        ),
+      );
+    }
+
+    return _renderTable(
+      PrintTableBlock(
+        id: '${block.id}_table',
+        title: block.title,
+        showTitle: block.showTitle,
+        showIndexColumn: false,
+        repeatHeader: block.repeatHeader,
+        columns: tableCols,
+        rows: rows,
+        showBorder: block.showBorder,
+        striped: false,
+        emptyText: block.emptyText,
+      ),
+      ctx,
+      allowPageSplit: allowPageSplit,
+    );
+  }
+
+  static List<pw.Widget> _renderGallery(
+    PrintGalleryBlock block,
+    PrintRenderContext ctx,
+  ) {
+    if (block.attachments.isEmpty) return const <pw.Widget>[];
+
+    final List<PrintAttachmentItem> images =
+        block.attachments.where((PrintAttachmentItem a) => a.isImage).toList();
+    final List<PrintAttachmentItem> files =
+        block.attachments.where((PrintAttachmentItem a) => !a.isImage).toList();
+
+    final List<pw.Widget> out = <pw.Widget>[];
+    if (block.showTitle && block.title.trim().isNotEmpty) {
+      out.add(
+        _renderSection(
+          PrintSectionBlock(id: '${block.id}_title', title: block.title),
+          ctx,
+        ),
+      );
+      out.add(pw.SizedBox(height: 5));
+    }
+
+    if (images.isNotEmpty) {
+      final int perRow = block.imagesPerRow.clamp(1, 6);
+      final List<PrintSpanGridRow> imgRows = <PrintSpanGridRow>[];
+      for (int i = 0; i < images.length; i += perRow) {
+        final List<PrintSpanGridCell> rowCells = <PrintSpanGridCell>[];
+        for (int j = 0; j < perRow; j++) {
+          if (i + j < images.length) {
+            final PrintAttachmentItem att = images[i + j];
+            rowCells.add(
+              PrintSpanGridCell(
+                value: PrintImageCell(
+                  <PrintImageSource>[att.toImageSource()],
+                  maxHeight: block.imageHeight,
+                  alignment: PrintTextAlignment.center,
+                  placeholderText: att.name,
+                ),
+                hasBorder: block.showBorder,
+                alignment: PrintTextAlignment.center,
+                paddingHorizontal: 4,
+                paddingVertical: 4,
+              ),
+            );
+          } else {
+            rowCells.add(
+              PrintSpanGridCell(
+                value: const PrintTextCell(''),
+                hasBorder: block.showBorder,
+              ),
+            );
+          }
+        }
+        imgRows.add(PrintSpanGridRow(cells: rowCells));
+      }
+
+      out.add(
+        SpanGridRenderer.render(
+          block: PrintSpanGridBlock(
+            id: '${block.id}_images',
+            columnWeights: List<double>.filled(perRow, 1.0),
+            rows: imgRows,
+            showBorder: block.showBorder,
+            repeatHeader: false,
+          ),
+          renderContext: ctx,
+          nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+              renderBlocks(nested, ctx, allowPageSplit: split),
+          allowPageSplit: true,
+        ),
+      );
+    }
+
+    if (block.showFileList && files.isNotEmpty) {
+      if (images.isNotEmpty) {
+        out.add(pw.SizedBox(height: 6));
+      }
+      out.add(
+        pw.Container(
+          width: double.infinity,
+          padding: const pw.EdgeInsets.all(6),
+          decoration: block.showBorder
+              ? pw.BoxDecoration(
+                  border: pw.Border.all(
+                    color: ctx.theme.borderColor,
+                    width: ctx.theme.borderWidth,
+                  ),
+                )
+              : null,
+          child: ctx.buildCellWidget(
+            PrintAttachmentListCell(files),
+            fontSize: ctx.theme.tableFontSize,
+          ),
+        ),
+      );
+    }
+
+    return out;
+  }
+
+  static pw.Widget _renderFooter(
+    PrintFooterBlock block,
+    PrintRenderContext ctx,
+  ) {
+    final List<PrintFooterItem> visibleItems =
+        block.items.where((PrintFooterItem e) => e.visible).toList();
+    if (visibleItems.isEmpty &&
+        (block.declarationText == null || block.declarationText!.trim().isEmpty)) {
+      return pw.SizedBox();
+    }
+
+    final int totalCols = block.columns.clamp(1, 24);
+    final List<PrintSpanGridRow> rows = <PrintSpanGridRow>[];
+    List<PrintSpanGridCell> current = <PrintSpanGridCell>[];
+    int used = 0;
+
+    void flush() {
+      if (current.isEmpty) return;
+      if (used < totalCols) {
+        current.add(
+          PrintSpanGridCell(
+            value: const PrintTextCell(''),
+            colSpan: totalCols - used,
+            hasBorder: block.showBorder && !block.outerBorderOnly,
+          ),
+        );
+      }
+      rows.add(PrintSpanGridRow(cells: current));
+      current = <PrintSpanGridCell>[];
+      used = 0;
+    }
+
+    for (final PrintFooterItem item in visibleItems) {
+      final int span = item.span.clamp(1, totalCols);
+      if (used + span > totalCols) flush();
+      final String labelPrefix = item.label.isEmpty ? '' : '${item.label}：';
+      current.add(
+        PrintSpanGridCell(
+          value: PrintTextCell('$labelPrefix${item.value.plainText}'),
+          colSpan: span,
+          hasBorder: block.showBorder && !block.outerBorderOnly,
+          paddingHorizontal: 6,
+          paddingVertical: 5,
+        ),
+      );
+      used += span;
+      if (used >= totalCols) flush();
+    }
+    flush();
+
+    final pw.Widget content = pw.Column(
+      crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+      mainAxisSize: pw.MainAxisSize.min,
+      children: <pw.Widget>[
+        if (rows.isNotEmpty)
+          SpanGridRenderer.render(
+            block: PrintSpanGridBlock(
+              id: '${block.id}_grid',
+              columnWeights: List<double>.filled(totalCols, 1.0),
+              rows: rows,
+              showBorder: block.showBorder && !block.outerBorderOnly,
+              repeatHeader: false,
+            ),
+            renderContext: ctx,
+            nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
+                renderBlocks(nested, ctx, allowPageSplit: split),
+            allowPageSplit: false,
+            defaultFontSize: ctx.theme.footerFontSize,
+          ),
+        if (block.declarationText != null &&
+            block.declarationText!.trim().isNotEmpty)
+          pw.Padding(
+            padding: const pw.EdgeInsets.fromLTRB(6, 4, 6, 4),
+            child: pw.Text(
+              block.declarationText!,
+              style: ctx.textStyle(
+                fontSize: ctx.theme.footerFontSize - 0.5,
+                color: ctx.theme.mutedTextColor,
+              ),
+            ),
+          ),
+      ],
+    );
+
+    if (block.showBorder && block.outerBorderOnly) {
+      return pw.Container(
+        decoration: pw.BoxDecoration(
+          border: pw.Border.all(
+            color: ctx.theme.borderColor,
+            width: ctx.theme.borderWidth,
+          ),
+        ),
+        child: content,
+      );
+    }
+    return content;
+  }
+
+  static pw.Widget _renderParagraph(
+    PrintParagraphBlock block,
+    PrintRenderContext ctx,
+  ) {
+    final double baseSize = switch (block.headingLevel) {
+      1 => ctx.theme.titleFontSize,
+      2 => ctx.theme.titleFontSize - 2,
+      3 => ctx.theme.sectionFontSize + 1.5,
+      4 => ctx.theme.sectionFontSize,
+      5 => ctx.theme.baseFontSize + 0.5,
+      6 => ctx.theme.baseFontSize,
+      _ => ctx.theme.baseFontSize,
+    };
+    final bool headingBold = block.headingLevel >= 1 && block.headingLevel <= 6;
+
+    final pw.Widget textWidget = ctx.buildCellWidget(
+      PrintRichSpanCell(block.spans, alignment: block.alignment),
+      fontSize: baseSize,
+      defaultAlignment: block.alignment,
+      forceBold: headingBold,
+    );
+
+    final pw.Widget row = block.bulletText != null
+        ? pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.start,
+            children: <pw.Widget>[
+              pw.SizedBox(
+                width: 14,
+                child: pw.Text(
+                  block.bulletText!,
+                  style: ctx.textStyle(fontSize: baseSize, bold: headingBold),
+                ),
+              ),
+              pw.Expanded(child: textWidget),
+            ],
+          )
+        : textWidget;
+
+    return pw.Padding(
+      padding: pw.EdgeInsets.only(
+        left: block.indentLeft,
+        top: block.marginTop,
+        bottom: block.marginBottom,
+      ),
+      child: row,
+    );
+  }
+
+  static pw.Widget _renderDivider(
+    PrintDividerBlock block,
+    PrintRenderContext ctx,
+  ) {
+    final PdfColor color =
+        PrintThemeData.parseCssColor(block.colorHex) ?? ctx.theme.dividerColor;
+    return pw.Padding(
+      padding: pw.EdgeInsets.symmetric(vertical: block.marginVertical),
+      child: block.doubleLine
+          ? pw.Column(
+              mainAxisSize: pw.MainAxisSize.min,
+              children: <pw.Widget>[
+                pw.Container(height: block.thickness * 1.8, color: color),
+                pw.SizedBox(height: 1.5),
+                pw.Container(height: block.thickness, color: color),
+              ],
+            )
+          : pw.Container(height: block.thickness, color: color),
+    );
+  }
+
+  static String? _pdfColorToHex(PdfColor? color) {
+    if (color == null) return null;
+    final int a = (color.alpha * 255).round().clamp(0, 255);
+    final int r = (color.red * 255).round().clamp(0, 255);
+    final int g = (color.green * 255).round().clamp(0, 255);
+    final int b = (color.blue * 255).round().clamp(0, 255);
+    return '#${a.toRadixString(16).padLeft(2, '0')}'
+        '${r.toRadixString(16).padLeft(2, '0')}'
+        '${g.toRadixString(16).padLeft(2, '0')}'
+        '${b.toRadixString(16).padLeft(2, '0')}';
+  }
+}
