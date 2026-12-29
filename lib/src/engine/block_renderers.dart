@@ -13,6 +13,14 @@ import 'pdf_image_loader.dart';
 import 'render_context.dart';
 import 'span_grid_renderer.dart';
 
+/// 不可跨页原子容器（显式覆写 `canSpan => false`，兼容全版本 `package:pdf`）。
+class _KeepTogether extends pw.SingleChildWidget {
+  _KeepTogether({required pw.Widget child}) : super(child: child);
+
+  @override
+  bool get canSpan => false;
+}
+
 /// 各 [PrintBlock] 专用矢量渲染器集合。
 class PrintBlockRenderers {
   const PrintBlockRenderers._();
@@ -394,9 +402,7 @@ class PrintBlockRenderers {
         block.showTitle && block.title != null && block.title!.trim().isNotEmpty;
     if (keepGridTogether && hasTitle) {
       return <pw.Widget>[
-        // pw.Padding 为非 SpanningWidget 的 SingleChildWidget，确保标题与小分组表体整体不拆页
-        pw.Padding(
-          padding: pw.EdgeInsets.zero,
+        _KeepTogether(
           child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             mainAxisSize: pw.MainAxisSize.min,
@@ -767,9 +773,7 @@ class PrintBlockRenderers {
 
     if (keepBandTogether) {
       return <pw.Widget>[
-        // pw.Padding 为非 SpanningWidget 的 SingleChildWidget，确保标题、表头与数据行整体不拆页
-        pw.Padding(
-          padding: pw.EdgeInsets.zero,
+        _KeepTogether(
           child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             mainAxisSize: pw.MainAxisSize.min,

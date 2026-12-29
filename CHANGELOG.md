@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.4] - 2026-12-29
+
+- 修复 `SingleChildWidget` 在 `package:pdf` 内默认委托 `SpanningWidget.canSpan` 导致仍会跨页拆开分组标题与表体的问题，新增显式 `canSpan => false` 的 `_KeepTogether` 原子容器，实测彻底根除页底孤立标题。
+
 ## [1.0.3] - 2026-12-29
 
 - 修正 `pw.Container` 无修饰时作为 `StatelessWidget` 会被 `pw.MultiPage` 解包回可拆页 `pw.Column` 的细节，改用真实非 `SpanningWidget` 的 `pw.Padding(padding: pw.EdgeInsets.zero, ...)` 结合可用页高自适应行数阈值，彻底根除页底孤立分组/明细标题且兼容 A5/横向小页高。
