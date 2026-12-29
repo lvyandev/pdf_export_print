@@ -1,5 +1,9 @@
 # Changelog
 
+## [1.0.3] - 2026-12-29
+
+- 修正 `pw.Container` 无修饰时作为 `StatelessWidget` 会被 `pw.MultiPage` 解包回可拆页 `pw.Column` 的细节，改用真实非 `SpanningWidget` 的 `pw.Padding(padding: pw.EdgeInsets.zero, ...)` 结合可用页高自适应行数阈值，彻底根除页底孤立分组/明细标题且兼容 A5/横向小页高。
+
 ## [1.0.2] - 2026-12-29
 
 - 修复 `pw.Column` 在 `package:pdf` 中作为 `SpanningWidget` 仍会在页底将分组标题与紧随表体拆页的问题：将小分组与小明细带改由非 `SpanningWidget` 的 `pw.Container` 包裹，彻底杜绝页底残留孤立分组/明细标题。

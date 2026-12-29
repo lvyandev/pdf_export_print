@@ -44,7 +44,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.0.2',
+        creator: 'pdf_export_print 1.0.3',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();

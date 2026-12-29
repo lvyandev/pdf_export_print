@@ -374,7 +374,10 @@ class PrintBlockRenderers {
       repeatHeader: false,
     );
 
-    final bool keepGridTogether = !allowPageSplit || gridRows.length <= 12;
+    final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
+    final int maxKeepGridRows = availH < 460 ? 3 : 6;
+    final bool keepGridTogether =
+        !allowPageSplit || gridRows.length <= maxKeepGridRows;
     final pw.Widget gridWidget = SpanGridRenderer.render(
       block: spanBlock,
       renderContext: ctx,
@@ -391,8 +394,9 @@ class PrintBlockRenderers {
         block.showTitle && block.title != null && block.title!.trim().isNotEmpty;
     if (keepGridTogether && hasTitle) {
       return <pw.Widget>[
-        // pw.Container 非 SpanningWidget，保证标题与小分组表体整体不拆页、杜绝页底孤立标题
-        pw.Container(
+        // pw.Padding 为非 SpanningWidget 的 SingleChildWidget，确保标题与小分组表体整体不拆页
+        pw.Padding(
+          padding: pw.EdgeInsets.zero,
           child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             mainAxisSize: pw.MainAxisSize.min,
@@ -747,8 +751,11 @@ class PrintBlockRenderers {
       roundedOuterBorder: ctx.theme.tableRoundedOuterBorder,
     );
 
-    // 行数较少的子表整体保持不拆页，避免页底残留孤立表头。
-    final bool keepBandTogether = !allowPageSplit || block.rows.length <= 8;
+    // 行数较少的子表带整体保持不拆页，避免页底残留孤立表头或标题。
+    final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
+    final int maxKeepTableRows = availH < 460 ? 3 : 5;
+    final bool keepBandTogether =
+        !allowPageSplit || block.rows.length <= maxKeepTableRows;
     final pw.Widget tableWidget = SpanGridRenderer.render(
       block: spanBlock,
       renderContext: ctx,
@@ -760,8 +767,9 @@ class PrintBlockRenderers {
 
     if (keepBandTogether) {
       return <pw.Widget>[
-        // pw.Container 非 SpanningWidget，保证小明细带标题、表头与数据行整体不拆页
-        pw.Container(
+        // pw.Padding 为非 SpanningWidget 的 SingleChildWidget，确保标题、表头与数据行整体不拆页
+        pw.Padding(
+          padding: pw.EdgeInsets.zero,
           child: pw.Column(
             crossAxisAlignment: pw.CrossAxisAlignment.stretch,
             mainAxisSize: pw.MainAxisSize.min,
