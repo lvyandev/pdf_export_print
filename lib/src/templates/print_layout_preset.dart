@@ -183,6 +183,8 @@ class PrintLayoutPreset {
     this.borderRegions,
     this.showPageNumbers,
     this.hideEmptyColumns = false,
+    this.mainGridColumns,
+    this.tableOverflowMode = PrintTableOverflowMode.autoFit,
     this.watermark,
     this.blocks = const <PrintBlockPreset>[],
   });
@@ -194,6 +196,13 @@ class PrintLayoutPreset {
   final PrintBorderRegions? borderRegions;
   final bool? showPageNumbers;
   final bool hideEmptyColumns;
+
+  /// 主表动态列数覆盖（支持 `1` / `2` / `3` 列；`1` 列时所有字段整行合并单元格）。
+  final int? mainGridColumns;
+
+  /// 明细宽表溢出策略（默认单表自适应，始终只有 1 个表头）。
+  final PrintTableOverflowMode tableOverflowMode;
+
   final PrintWatermarkConfig? watermark;
   final List<PrintBlockPreset> blocks;
 
@@ -225,9 +234,6 @@ class PrintLayoutPreset {
                   .where((PrintGridItem e) => !e.visible)
                   .map((PrintGridItem e) => e.key)
                   .toSet(),
-              fieldSpans: <String, int>{
-                for (final PrintGridItem item in block.items) item.key: item.span,
-              },
             ),
           );
         case PrintTableBlock():
@@ -297,6 +303,27 @@ class PrintLayoutPreset {
       }
     }
 
+    int? inferredMainCols;
+    PrintTableOverflowMode inferredOverflow = PrintTableOverflowMode.autoFit;
+    for (final PrintBlock block in document.blocks) {
+      if (inferredMainCols == null && block is PrintGridBlock) {
+        final List<int> nonFull = block.items
+            .where((PrintGridItem i) => i.effectiveVisible && i.span < 24)
+            .map((PrintGridItem i) => i.span)
+            .toList();
+        if (nonFull.isEmpty && block.items.isNotEmpty) {
+          inferredMainCols = 1;
+        } else if (nonFull.isNotEmpty) {
+          final int avg =
+              (nonFull.reduce((int a, int b) => a + b) / nonFull.length).round();
+          inferredMainCols = avg <= 9 ? 3 : 2;
+        }
+      }
+      if (block is PrintTableBlock) {
+        inferredOverflow = block.overflowMode;
+      }
+    }
+
     return PrintLayoutPreset(
       id: id ?? document.id,
       name: name ?? document.title,
@@ -309,6 +336,8 @@ class PrintLayoutPreset {
         footer: footerBorder,
       ),
       showPageNumbers: document.chrome.showPageNumbers,
+      mainGridColumns: inferredMainCols ?? 2,
+      tableOverflowMode: inferredOverflow,
       watermark: document.chrome.watermark,
       blocks: blockPresets,
     );
@@ -348,6 +377,7 @@ class PrintLayoutPreset {
         case PrintGridBlock():
           final bool showBorder =
               bp?.showBorder ?? borderRegions?.main ?? block.showBorder;
+          final int? colsOverride = mainGridColumns?.clamp(1, 3);
           final List<PrintGridItem> reordered = _reorderByKey(
             block.items,
             (PrintGridItem item) => item.key,
@@ -356,9 +386,19 @@ class PrintLayoutPreset {
             final bool userVisible = bp == null
                 ? item.visible
                 : !bp.hiddenFields.contains(item.key);
-            final int span =
-                (bp?.fieldSpans[item.key] ?? item.span).clamp(1, 24);
-            return item.copyWith(visible: userVisible, span: span);
+            final int? explicitFieldSpan = bp?.fieldSpans[item.key];
+            final int resolvedSpan;
+            if (explicitFieldSpan != null) {
+              resolvedSpan = explicitFieldSpan.clamp(1, 24);
+            } else if (colsOverride == 1) {
+              resolvedSpan = 24;
+            } else if (colsOverride != null) {
+              // 2 列/3 列模式下保留原本整行长文本（span == 24），其余按列数均分
+              resolvedSpan = item.span >= 24 ? 24 : (24 ~/ colsOverride);
+            } else {
+              resolvedSpan = item.span.clamp(1, 24);
+            }
+            return item.copyWith(visible: userVisible, span: resolvedSpan);
           }).toList();
           transformed.add(
             block.copyWith(
@@ -415,6 +455,7 @@ class PrintLayoutPreset {
               visible: effectiveVisible,
               showBorder: showBorder,
               columns: finalColumns,
+              overflowMode: tableOverflowMode,
             ),
           );
 
@@ -521,6 +562,8 @@ class PrintLayoutPreset {
     PrintBorderRegions? borderRegions,
     bool? showPageNumbers,
     bool? hideEmptyColumns,
+    int? mainGridColumns,
+    PrintTableOverflowMode? tableOverflowMode,
     PrintWatermarkConfig? watermark,
     List<PrintBlockPreset>? blocks,
   }) {
@@ -532,6 +575,8 @@ class PrintLayoutPreset {
       borderRegions: borderRegions ?? this.borderRegions,
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
       hideEmptyColumns: hideEmptyColumns ?? this.hideEmptyColumns,
+      mainGridColumns: mainGridColumns ?? this.mainGridColumns,
+      tableOverflowMode: tableOverflowMode ?? this.tableOverflowMode,
       watermark: watermark ?? this.watermark,
       blocks: blocks ?? this.blocks,
     );
@@ -545,6 +590,9 @@ class PrintLayoutPreset {
     if (borderRegions != null) 'borderRegions': borderRegions!.toJson(),
     if (showPageNumbers != null) 'showPageNumbers': showPageNumbers,
     if (hideEmptyColumns) 'hideEmptyColumns': hideEmptyColumns,
+    if (mainGridColumns != null) 'mainGridColumns': mainGridColumns,
+    if (tableOverflowMode != PrintTableOverflowMode.autoFit)
+      'tableOverflowMode': tableOverflowMode.name,
     if (watermark != null) 'watermark': watermark!.toJson(),
     'blocks': blocks.map((PrintBlockPreset b) => b.toJson()).toList(),
   };
@@ -583,6 +631,11 @@ class PrintLayoutPreset {
           : null,
       showPageNumbers: json['showPageNumbers'] as bool?,
       hideEmptyColumns: json['hideEmptyColumns'] as bool? ?? false,
+      mainGridColumns: (json['mainGridColumns'] as num?)?.toInt().clamp(1, 3),
+      tableOverflowMode: PrintTableOverflowMode.values.firstWhere(
+        (PrintTableOverflowMode m) => m.name == json['tableOverflowMode'],
+        orElse: () => PrintTableOverflowMode.autoFit,
+      ),
       watermark: json['watermark'] is Map
           ? PrintWatermarkConfig.fromJson(
               Map<String, dynamic>.from(json['watermark'] as Map),

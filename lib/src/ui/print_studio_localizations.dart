@@ -53,6 +53,23 @@ class PrintStudioLocalizations {
   String get fontStandard => _t('fontStandard', '标准', 'Standard');
   String get fontComfortable => _t('fontComfortable', '舒适', 'Large');
 
+  String get mainColumnsLabel => _t('mainColumnsLabel', '主表列数', 'Form Columns');
+  String get oneColumn => _t('oneColumn', '1 列', '1 Col');
+  String get twoColumns => _t('twoColumns', '2 列', '2 Cols');
+  String get threeColumns => _t('threeColumns', '3 列', '3 Cols');
+
+  String get wideTableModeLabel =>
+      _t('wideTableModeLabel', '宽明细表', 'Wide Tables');
+  String get tableModeAutoFit =>
+      _t('tableModeAutoFit', '单表自适应', 'Single Table');
+  String get tableModeSplitBands =>
+      _t('tableModeSplitBands', '超宽分带', 'Split Bands');
+
+  String get previewAllRows => _t('previewAllRows', '预览全部', 'Preview All');
+  String get previewSampledRows => _t('previewSampledRows', '抽样预览', 'Fast Preview');
+  String get quickLandscape => _t('quickLandscape', '切横向', 'Landscape');
+  String get quickHideEmpty => _t('quickHideEmpty', '隐藏空列', 'Hide Empty');
+
   String get borderSection => _t('borderSection', '分区域边框', 'Borders');
   String get borderMain => _t('borderMain', '主表', 'Main');
   String get borderTable => _t('borderTable', '明细', 'Tables');

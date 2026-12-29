@@ -7,6 +7,7 @@ import 'package:printing/printing.dart';
 
 import '../engine/pdf_document_engine.dart';
 import '../engine/pdf_image_loader.dart';
+import '../ir/print_block.dart';
 import '../ir/print_document.dart';
 import '../ir/print_page_setup.dart';
 import '../templates/print_layout_preset.dart';
@@ -44,6 +45,8 @@ class PrintPreviewStudio extends StatefulWidget {
     this.localizations,
     this.previewBuilder,
     this.debounceDuration = const Duration(milliseconds: 220),
+    this.previewMaxTableRows = 50,
+    this.previewSampleThreshold = 80,
     this.title,
     this.showConfigPanel = true,
   });
@@ -68,6 +71,13 @@ class PrintPreviewStudio extends StatefulWidget {
   final PrintStudioLocalizations? localizations;
   final PrintPdfPreviewBuilder? previewBuilder;
   final Duration debounceDuration;
+
+  /// 几百行大数据单据的实时排版抽样预览上限（默认 50 行；打印/导出始终输出全量，传 `null` 禁用抽样）。
+  final int? previewMaxTableRows;
+
+  /// 触发抽样预览保护的明细总行数阈值（默认 80 行）。
+  final int previewSampleThreshold;
+
   final String? title;
   final bool showConfigPanel;
 
@@ -83,6 +93,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   int _previewRevision = 0;
   Timer? _debounceTimer;
   bool _actionBusy = false;
+  bool _previewAllRows = false;
 
   List<PrintDocument> get _allDocuments {
     final List<PrintDocument>? batch = widget.batchDocuments;
@@ -97,6 +108,49 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   }
 
   PrintDocument get _effectiveDocument => _preset.applyTo(_baseDocument);
+
+  int _countTableRows(PrintDocument doc) {
+    int total = 0;
+    for (final PrintBlock b in doc.visibleBlocks) {
+      if (b is PrintTableBlock) {
+        total += b.rows.length;
+      }
+    }
+    return total;
+  }
+
+  int _maxVisibleTableCols(PrintDocument doc) {
+    int maxCols = 0;
+    for (final PrintBlock b in doc.visibleBlocks) {
+      if (b is PrintTableBlock) {
+        final int count =
+            b.columns.where((PrintTableColumn c) => c.effectiveVisible).length;
+        if (count > maxCols) maxCols = count;
+      }
+    }
+    return maxCols;
+  }
+
+  bool _isPreviewSampled(PrintDocument effectiveDoc) {
+    final int? cap = widget.previewMaxTableRows;
+    if (_previewAllRows || cap == null || cap <= 0) return false;
+    return _countTableRows(effectiveDoc) > widget.previewSampleThreshold;
+  }
+
+  PrintDocument _resolvePreviewDocument(PrintDocument effectiveDoc) {
+    if (!_isPreviewSampled(effectiveDoc)) return effectiveDoc;
+    final int cap = widget.previewMaxTableRows!;
+    final List<PrintBlock> sampledBlocks = effectiveDoc.blocks.map((PrintBlock b) {
+      if (b is PrintTableBlock && b.rows.length > cap) {
+        return b.copyWith(
+          rows: b.rows.take(cap).toList(),
+          summarySourceRows: b.rows,
+        );
+      }
+      return b;
+    }).toList();
+    return effectiveDoc.copyWith(blocks: sampledBlocks);
+  }
 
   @override
   void initState() {
@@ -141,13 +195,27 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
       setState(() => _previewRevision++);
       return;
     }
-    _debounceTimer = Timer(widget.debounceDuration, () {
+    final Duration delay = (_previewAllRows &&
+            _countTableRows(_effectiveDocument) > widget.previewSampleThreshold)
+        ? const Duration(milliseconds: 450)
+        : widget.debounceDuration;
+    _debounceTimer = Timer(delay, () {
       if (!mounted) return;
       setState(() => _previewRevision++);
     });
   }
 
-  Future<Uint8List> _buildCurrentPdf() {
+  /// 构建预览用 PDF（大数据单据在实时调排版期间抽样前 N 行以保丝滑）。
+  Future<Uint8List> _buildPreviewPdf() {
+    final PrintDocument previewDoc = _resolvePreviewDocument(_effectiveDocument);
+    return widget.engine.build(
+      previewDoc,
+      imageLoader: widget.imageLoader,
+    );
+  }
+
+  /// 构建完整全量 PDF（打印 / 导出始终输出全部明细行）。
+  Future<Uint8List> _buildFullPdf() {
     return widget.engine.build(
       _effectiveDocument,
       imageLoader: widget.imageLoader,
@@ -159,7 +227,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     setState(() => _actionBusy = true);
     try {
       final PrintDocument doc = _effectiveDocument;
-      final Uint8List bytes = await _buildCurrentPdf();
+      final Uint8List bytes = await _buildFullPdf();
       if (widget.onPrint != null) {
         await widget.onPrint!(bytes, doc);
       } else {
@@ -180,7 +248,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     setState(() => _actionBusy = true);
     try {
       final PrintDocument doc = _effectiveDocument;
-      final Uint8List bytes = await _buildCurrentPdf();
+      final Uint8List bytes = await _buildFullPdf();
       if (widget.onShare != null) {
         await widget.onShare!(bytes, doc);
       } else {
@@ -392,41 +460,194 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     PrintDocument effectiveDoc,
     PrintStudioLocalizations l10n,
   ) {
+    final int totalRows = _countTableRows(effectiveDoc);
+    final bool isSampled = _isPreviewSampled(effectiveDoc);
+    final bool isLargeTable =
+        widget.previewMaxTableRows != null &&
+        totalRows > widget.previewSampleThreshold;
+    final int maxCols = _maxVisibleTableCols(effectiveDoc);
+    final PrintPageSetup currentSetup =
+        _preset.pageSetup ?? effectiveDoc.pageSetup;
+    final bool showWideHint =
+        maxCols > 12 &&
+        currentSetup.orientation == PrintOrientation.portrait &&
+        !_preset.hideEmptyColumns;
+
+    final PrintDocument previewDoc = _resolvePreviewDocument(effectiveDoc);
     final PrintPdfPreviewBuilder? custom = widget.previewBuilder;
+    final Widget corePreview;
     if (custom != null) {
-      return KeyedSubtree(
+      corePreview = KeyedSubtree(
         key: ValueKey<String>(
-          'preview_${effectiveDoc.id}_$_previewRevision',
+          'preview_${previewDoc.id}_${_previewRevision}_$_previewAllRows',
         ),
         child: custom(
           context,
-          _buildCurrentPdf,
-          effectiveDoc,
-          effectiveDoc.pageSetup,
+          _buildPreviewPdf,
+          previewDoc,
+          previewDoc.pageSetup,
+        ),
+      );
+    } else {
+      corePreview = PdfPreview(
+        key: ValueKey<String>(
+          'pdf_preview_${previewDoc.id}_${_previewRevision}_$_previewAllRows',
+        ),
+        build: (PdfPageFormat _) => _buildPreviewPdf(),
+        initialPageFormat: previewDoc.pageSetup.toPdfPageFormat(),
+        allowPrinting: true,
+        allowSharing: true,
+        canChangeOrientation: false,
+        canChangePageFormat: false,
+        canDebug: false,
+        pdfFileName: '${previewDoc.title}.pdf',
+        loadingWidget: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: <Widget>[
+              const CircularProgressIndicator(),
+              const SizedBox(height: 12),
+              Text(l10n.buildingPreview),
+            ],
+          ),
         ),
       );
     }
 
-    return PdfPreview(
-      key: ValueKey<String>('pdf_preview_${effectiveDoc.id}_$_previewRevision'),
-      build: (PdfPageFormat _) => _buildCurrentPdf(),
-      initialPageFormat: effectiveDoc.pageSetup.toPdfPageFormat(),
-      allowPrinting: true,
-      allowSharing: true,
-      canChangeOrientation: false,
-      canChangePageFormat: false,
-      canDebug: false,
-      pdfFileName: '${effectiveDoc.title}.pdf',
-      loadingWidget: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            const CircularProgressIndicator(),
-            const SizedBox(height: 12),
-            Text(l10n.buildingPreview),
-          ],
-        ),
-      ),
+    if (!isLargeTable && !showWideHint) {
+      return corePreview;
+    }
+
+    final ThemeData theme = Theme.of(context);
+    final bool isDark = theme.brightness == Brightness.dark;
+    final Color bannerBg = isDark
+        ? const Color(0xFF1A2538)
+        : const Color(0xFFF0F5FF);
+    final Color bannerBorder = isDark
+        ? const Color(0xFF2B3E5E)
+        : const Color(0xFFD6E4FF);
+    final Color brandBlue = isDark
+        ? const Color(0xFF60A5FA)
+        : const Color(0xFF2468D8);
+
+    return Column(
+      children: <Widget>[
+        if (isLargeTable)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+            decoration: BoxDecoration(
+              color: bannerBg,
+              border: Border(bottom: BorderSide(color: bannerBorder)),
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: <Widget>[
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.speed_outlined, size: 16, color: brandBlue),
+                    const SizedBox(width: 6),
+                    Flexible(
+                      child: Text(
+                        isSampled
+                            ? (l10n.isEnglish
+                                ? 'Showing first ${widget.previewMaxTableRows} of $totalRows rows for fast preview; Print/Export outputs all $totalRows rows.'
+                                : '明细共 $totalRows 行，实时预览已抽样前 ${widget.previewMaxTableRows} 行；打印/导出将输出完整 $totalRows 行')
+                            : (l10n.isEnglish
+                                ? 'Previewing all $totalRows rows.'
+                                : '当前正在预览全部 $totalRows 行明细'),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: brandBlue,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    setState(() {
+                      _previewAllRows = !_previewAllRows;
+                      _previewRevision++;
+                    });
+                  },
+                  child: Text(
+                    isSampled ? l10n.previewAllRows : l10n.previewSampledRows,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        if (showWideHint)
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
+            decoration: BoxDecoration(
+              color: bannerBg,
+              border: Border(bottom: BorderSide(color: bannerBorder)),
+            ),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 8,
+              runSpacing: 4,
+              children: <Widget>[
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    Icon(Icons.table_chart_outlined, size: 15, color: brandBlue),
+                    const SizedBox(width: 6),
+                    Text(
+                      l10n.isEnglish
+                          ? 'Wide table ($maxCols cols): try Hide Empty or Landscape.'
+                          : '明细共 $maxCols 列，建议隐藏空列或切换横向打印',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: brandBlue,
+                      ),
+                    ),
+                  ],
+                ),
+                Wrap(
+                  spacing: 4,
+                  children: <Widget>[
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => _handlePresetChanged(
+                        _preset.copyWith(hideEmptyColumns: true),
+                      ),
+                      child: Text(l10n.quickHideEmpty),
+                    ),
+                    TextButton(
+                      style: TextButton.styleFrom(
+                        visualDensity: VisualDensity.compact,
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                      ),
+                      onPressed: () => _handlePresetChanged(
+                        _preset.copyWith(
+                          pageSetup: currentSetup.copyWith(
+                            orientation: PrintOrientation.landscape,
+                          ),
+                        ),
+                      ),
+                      child: Text(l10n.quickLandscape),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        Expanded(child: corePreview),
+      ],
     );
   }
 

@@ -44,7 +44,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.0.5',
+        creator: 'pdf_export_print 1.1.0',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -124,7 +124,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.0.1',
+        creator: 'pdf_export_print 1.1.0',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -224,9 +224,14 @@ class PdfDocumentEngine {
       allowPageSplit: true,
     );
 
+    final int estimatedPages = _estimateRequiredMaxPages(
+      document.visibleBlocks,
+      effectiveSetup,
+    );
+
     pdf.addPage(
       pw.MultiPage(
-        maxPages: effectiveSetup.maxPages,
+        maxPages: estimatedPages,
         pageTheme: pw.PageTheme(
           pageFormat: pageFormat,
           theme: pdfTheme,
@@ -276,6 +281,26 @@ class PdfDocumentEngine {
         },
       ),
     );
+  }
+
+  int _estimateRequiredMaxPages(
+    List<PrintBlock> blocks,
+    PrintPageSetup setup,
+  ) {
+    int totalRows = 0;
+    for (final PrintBlock block in blocks) {
+      if (block is PrintTableBlock) {
+        final int bandFactor =
+            block.overflowMode == PrintTableOverflowMode.splitBands
+                ? math.max(1, (block.columns.length / 8).ceil())
+                : 1;
+        totalRows += block.rows.length * bandFactor;
+      } else if (block is PrintApprovalBlock) {
+        totalRows += block.records.length;
+      }
+    }
+    final int estimated = (totalRows / 8).ceil() + 30;
+    return math.max(setup.maxPages, estimated).clamp(20, 2000);
   }
 
   bool _shouldRenderFooter(PrintPageChrome chrome) {

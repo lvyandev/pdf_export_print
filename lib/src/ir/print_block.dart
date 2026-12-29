@@ -544,6 +544,7 @@ final class PrintGridBlock extends PrintBlock {
     this.columns = 24,
     this.showBorder = true,
     this.fillEmptyRowCells = true,
+    this.mergeTrailingCell = true,
     this.labelWidthRatio = 0.35,
   });
 
@@ -553,6 +554,11 @@ final class PrintGridBlock extends PrintBlock {
   final int columns;
   final bool showBorder;
   final bool fillEmptyRowCells;
+
+  /// 当某行末尾存在剩余栅格时（如 2 列最后一行仅剩 1 字段、3 列剩余 1~2 字段），
+  /// 自动将行尾字段的值单元格向右合并占满整行，消除孤立空白格。
+  final bool mergeTrailingCell;
+
   final double labelWidthRatio;
 
   @override
@@ -570,6 +576,7 @@ final class PrintGridBlock extends PrintBlock {
     int? columns,
     bool? showBorder,
     bool? fillEmptyRowCells,
+    bool? mergeTrailingCell,
     double? labelWidthRatio,
   }) {
     return PrintGridBlock(
@@ -581,9 +588,20 @@ final class PrintGridBlock extends PrintBlock {
       columns: columns ?? this.columns,
       showBorder: showBorder ?? this.showBorder,
       fillEmptyRowCells: fillEmptyRowCells ?? this.fillEmptyRowCells,
+      mergeTrailingCell: mergeTrailingCell ?? this.mergeTrailingCell,
       labelWidthRatio: labelWidthRatio ?? this.labelWidthRatio,
     );
   }
+}
+
+/// 明细宽表溢出排版策略。
+enum PrintTableOverflowMode {
+  /// 默认单表自适应：始终输出一张完整子表与唯一表头（仅跨页时在页顶重复一次），
+  /// 自动按列内容分配比例并随列数自适应字号与内边距。
+  autoFit,
+
+  /// 超宽分带（可选）：列数超出纸宽舒适阈值时自动按列拆分为多个水平带（每带保留首列作行锚点）。
+  splitBands,
 }
 
 /// 多子表明细区块（支持双层分组表头、真跨页重复表头、序号列、定点合计、斑马纹）。
@@ -605,6 +623,8 @@ final class PrintTableBlock extends PrintBlock {
     this.striped = true,
     this.showBorder = true,
     this.emptyText = '暂无明细数据',
+    this.overflowMode = PrintTableOverflowMode.autoFit,
+    this.summarySourceRows,
   });
 
   final String? title;
@@ -621,6 +641,12 @@ final class PrintTableBlock extends PrintBlock {
   final bool striped;
   final bool showBorder;
   final String emptyText;
+
+  /// 超宽明细表排版策略（默认单表自适应，始终仅有一个表头）。
+  final PrintTableOverflowMode overflowMode;
+
+  /// 可选全量合计数据源（工作台抽样预览前 N 行时保留完整行数用于精确 `BigInt` 合计）。
+  final List<PrintTableRow>? summarySourceRows;
 
   @override
   String get displayName => (title != null && title!.isNotEmpty) ? title! : '明细表 ($id)';
@@ -646,6 +672,8 @@ final class PrintTableBlock extends PrintBlock {
     bool? striped,
     bool? showBorder,
     String? emptyText,
+    PrintTableOverflowMode? overflowMode,
+    List<PrintTableRow>? summarySourceRows,
   }) {
     return PrintTableBlock(
       id: id ?? this.id,
@@ -664,6 +692,8 @@ final class PrintTableBlock extends PrintBlock {
       striped: striped ?? this.striped,
       showBorder: showBorder ?? this.showBorder,
       emptyText: emptyText ?? this.emptyText,
+      overflowMode: overflowMode ?? this.overflowMode,
+      summarySourceRows: summarySourceRows ?? this.summarySourceRows,
     );
   }
 }

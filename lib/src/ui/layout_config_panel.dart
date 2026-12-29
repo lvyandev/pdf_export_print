@@ -275,6 +275,60 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                   ),
                 ],
               ),
+              const SizedBox(height: 10),
+              Text(l10n.mainColumnsLabel, style: theme.textTheme.labelMedium),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <(int, String)>[
+                  (1, l10n.oneColumn),
+                  (2, l10n.twoColumns),
+                  (3, l10n.threeColumns),
+                ].map(((int, String) opt) {
+                  final int currentCols = widget.preset.mainGridColumns ?? 2;
+                  return _buildChoiceChip(
+                    label: opt.$2,
+                    selected: currentCols == opt.$1,
+                    brandBlue: brandBlue,
+                    isDark: isDark,
+                    onSelected: () => _updateMainGridColumns(opt.$1),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 10),
+              Text(l10n.wideTableModeLabel, style: theme.textTheme.labelMedium),
+              const SizedBox(height: 6),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: <Widget>[
+                  _buildChoiceChip(
+                    label: l10n.tableModeAutoFit,
+                    selected: widget.preset.tableOverflowMode ==
+                        PrintTableOverflowMode.autoFit,
+                    brandBlue: brandBlue,
+                    isDark: isDark,
+                    onSelected: () => widget.onPresetChanged(
+                      widget.preset.copyWith(
+                        tableOverflowMode: PrintTableOverflowMode.autoFit,
+                      ),
+                    ),
+                  ),
+                  _buildChoiceChip(
+                    label: l10n.tableModeSplitBands,
+                    selected: widget.preset.tableOverflowMode ==
+                        PrintTableOverflowMode.splitBands,
+                    brandBlue: brandBlue,
+                    isDark: isDark,
+                    onSelected: () => widget.onPresetChanged(
+                      widget.preset.copyWith(
+                        tableOverflowMode: PrintTableOverflowMode.splitBands,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
             ],
           ),
         ),
@@ -607,7 +661,12 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
       return Column(
         children: authItems.map((PrintGridItem item) {
           final bool visible = !blockPreset.hiddenFields.contains(item.key);
-          final int span = blockPreset.fieldSpans[item.key] ?? item.span;
+          final int colsMode = (widget.preset.mainGridColumns ?? 2).clamp(1, 3);
+          final int effectiveDefaultSpan = colsMode == 1
+              ? 24
+              : (item.span >= 24 ? 24 : (24 ~/ colsMode));
+          final int span =
+              blockPreset.fieldSpans[item.key] ?? effectiveDefaultSpan;
           return Padding(
             padding: const EdgeInsets.symmetric(vertical: 2),
             child: Column(
@@ -795,6 +854,27 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
         .map((PrintBlockPreset item) => item.id == updatedItem.id ? updatedItem : item)
         .toList();
     widget.onPresetChanged(widget.preset.copyWith(blocks: updated));
+  }
+
+  void _updateMainGridColumns(int cols) {
+    // 切换主表全局列数（1/2/3 列）时，清除旧的单字段非整行 span 覆盖，
+    // 保留 2/3 列下用户手动固定为整行（24）的长文本字段；切 1 列时全量合并整行。
+    final List<PrintBlockPreset> nextBlocks = widget.preset.blocks.map((
+      PrintBlockPreset bp,
+    ) {
+      if (bp.fieldSpans.isEmpty) return bp;
+      if (cols == 1) {
+        return bp.copyWith(fieldSpans: const <String, int>{});
+      }
+      final Map<String, int> keptFull = <String, int>{
+        for (final MapEntry<String, int> e in bp.fieldSpans.entries)
+          if (e.value >= 24) e.key: 24,
+      };
+      return bp.copyWith(fieldSpans: keptFull);
+    }).toList();
+    widget.onPresetChanged(
+      widget.preset.copyWith(mainGridColumns: cols, blocks: nextBlocks),
+    );
   }
 
   void _updateBorders(PrintBorderRegions nextBorders) {

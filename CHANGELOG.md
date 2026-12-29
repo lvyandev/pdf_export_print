@@ -1,5 +1,19 @@
 # Changelog
 
+## [1.1.0] - 2026-12-29
+
+### ✨ 主表动态 1–3 列合并单元格 + 单表唯一表头 + 几百行大表全链路优化
+- **主表动态列数配置（1 列 / 2 列 / 3 列）与合并单元格对齐**：
+  - `PrintLayoutPreset` 新增 `mainGridColumns`（`1`/`2`/`3`），`LayoutConfigPanel` 新增显式「主表列数：1 列 | 2 列 | 3 列」切换，同时保留展开区块后的单字段粒度 `1/3` / `1/2` / `2/3` / `整行` 覆盖；
+  - `PrintGridBlock` 新增 `mergeTrailingCell = true`，自动将 2 列/3 列行尾孤项的值单元格向右合并占满剩余栅格（消除孤立空白格）；整行合并字段（1 列 `span == 24`）自动对齐同表基准标签列宽，竖线上下完全对齐。
+- **子表回归「单表唯一表头」+ 宽表智能自适应**：
+  - 新增 `PrintTableOverflowMode`（默认 `autoFit` 单表自适应 / 可选 `splitBands` 超宽分带），默认永远输出单张完整子表与唯一表头（仅跨页时在下一页顶重复一次），不再默认将一张宽表拆成多个堆叠表头；
+  - 内置内容感知智能列宽分配 + 超宽表自适应紧凑字号/内边距 + 工作台一键「隐藏空列 / 切横向」快捷提示条。
+- **几百行大明细表性能与体验全面升级**：
+  - `SpanGridRenderer.layoutBands` 由 $O(N^2)$ 降至 $O(N)$ 单趟按行分桶，大幅缩短 500–2,000 行构建耗时；
+  - `PrintPreviewStudio` 新增「抽样预览（默认前 50 行，精确保留全量 `BigInt` 合计）+ 打印/导出全量输出」双轨机制及一键「预览全部 / 抽样预览」切换；
+  - `PdfDocumentEngine` 按明细行数动态抬升 `MultiPage.maxPages` 上限（最高 `2000`），且跨页大表自动将子表标题纳入 `repeat` 表头带杜绝页底孤立标题。
+
 ## [1.0.5] - 2026-12-29
 
 - 修复 `_KeepTogether` 继承 `pw.SingleChildWidget` 未调用 `paintChild(context)` 与覆写 `hasMoreWidgets => false` 导致包裹区块不可见的严重缺陷，并补齐渲染内容字节回归测试。

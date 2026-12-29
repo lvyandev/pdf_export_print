@@ -68,7 +68,13 @@ class SpanGridRenderer {
       rowCount,
       (_) => <bool>[],
     );
-    final List<SpanGridPlacedCell> placed = <SpanGridPlacedCell>[];
+    // 按起始行分桶存储，确保后续切带为 O(N) 线性复杂度（杜绝 500+ 行 O(N^2) 退化）
+    final List<List<SpanGridPlacedCell>> placedByRow =
+        List<List<SpanGridPlacedCell>>.generate(
+      rowCount,
+      (_) => <SpanGridPlacedCell>[],
+    );
+    final List<int> rowReach = List<int>.generate(rowCount, (int i) => i);
     int maxCol = declaredColumns ?? 0;
 
     void ensureCols(int r, int needed) {
@@ -98,28 +104,22 @@ class SpanGridRenderer {
           }
         }
 
-        placed.add(
-          SpanGridPlacedCell(
-            row: r,
-            col: c,
-            colSpan: colSpan,
-            rowSpan: rowSpan,
-            cell: cell,
-          ),
+        final SpanGridPlacedCell placedCell = SpanGridPlacedCell(
+          row: r,
+          col: c,
+          colSpan: colSpan,
+          rowSpan: rowSpan,
+          cell: cell,
         );
+        placedByRow[r].add(placedCell);
+        if (placedCell.endRow > rowReach[r]) {
+          rowReach[r] = placedCell.endRow;
+        }
         c = endCol;
       }
     }
 
     final int totalCols = maxCol > 0 ? maxCol : 1;
-
-    // 计算每行向下延伸的最远行号，以便划分无交叉的垂直带
-    final List<int> rowReach = List<int>.generate(rowCount, (int i) => i);
-    for (final SpanGridPlacedCell p in placed) {
-      if (p.endRow > rowReach[p.row]) {
-        rowReach[p.row] = p.endRow;
-      }
-    }
 
     final List<SpanGridBand> bands = <SpanGridBand>[];
     int cursor = 0;
@@ -150,18 +150,20 @@ class SpanGridRenderer {
       final List<double> minHeights = <double>[
         for (int r = cursor; r <= bandEnd; r++) rows[r].minHeight ?? 0.0,
       ];
-      final List<SpanGridPlacedCell> bandCells = placed
-          .where((SpanGridPlacedCell p) => p.row >= cursor && p.row <= bandEnd)
-          .map(
-            (SpanGridPlacedCell p) => SpanGridPlacedCell(
+      final List<SpanGridPlacedCell> bandCells = <SpanGridPlacedCell>[];
+      for (int r = cursor; r <= bandEnd; r++) {
+        for (final SpanGridPlacedCell p in placedByRow[r]) {
+          bandCells.add(
+            SpanGridPlacedCell(
               row: p.row - cursor,
               col: p.col,
               colSpan: p.colSpan,
               rowSpan: p.rowSpan,
               cell: p.cell,
             ),
-          )
-          .toList();
+          );
+        }
+      }
 
       bands.add(
         SpanGridBand(

@@ -300,20 +300,62 @@ class PrintBlockRenderers {
     final List<PrintSpanGridRow> gridRows = <PrintSpanGridRow>[];
     final String? labelBgHex = _pdfColorToHex(ctx.theme.labelBgColor);
 
+    // 推导本区块基准标签列宽（1 列=6/24、2 列=4/24、3 列=3/24），
+    // 确保整行合并项（span==24）与上下多列行的标签竖线像素级对齐。
+    final List<int> nonFullSpans = visibleItems
+        .where((PrintGridItem e) => e.span < totalGridCols)
+        .map((PrintGridItem e) => e.span.clamp(1, totalGridCols))
+        .toList();
+    final int alignedLabelCols;
+    if (nonFullSpans.isEmpty) {
+      alignedLabelCols = math.max(2, (totalGridCols * 0.25).round());
+    } else {
+      final int minSlot = nonFullSpans.reduce(math.min);
+      alignedLabelCols = math.max(
+        2,
+        math.min(
+          minSlot - 1,
+          (minSlot * block.labelWidthRatio.clamp(0.15, 0.65)).round(),
+        ),
+      );
+    }
+
     // 将 24 栅格项按行装填，每项拆成 label 格 + value 格（使用 24 单位精确宽度）
     List<PrintSpanGridCell> currentRowCells = <PrintSpanGridCell>[];
     int usedSpan = 0;
 
     void flushRow() {
       if (currentRowCells.isEmpty) return;
-      if (usedSpan < totalGridCols && block.fillEmptyRowCells) {
-        currentRowCells.add(
-          PrintSpanGridCell(
-            value: const PrintTextCell(''),
-            colSpan: totalGridCols - usedSpan,
-            hasBorder: block.showBorder,
-          ),
-        );
+      if (usedSpan < totalGridCols) {
+        final int remaining = totalGridCols - usedSpan;
+        if (block.mergeTrailingCell) {
+          final PrintSpanGridCell last = currentRowCells.removeLast();
+          currentRowCells.add(
+            PrintSpanGridCell(
+              value: last.value,
+              colSpan: last.colSpan + remaining,
+              rowSpan: last.rowSpan,
+              backgroundColorHex: last.backgroundColorHex,
+              textColorHex: last.textColorHex,
+              borderColorHex: last.borderColorHex,
+              hasBorder: last.hasBorder,
+              alignment: last.alignment,
+              verticalAlignment: last.verticalAlignment,
+              paddingHorizontal: last.paddingHorizontal,
+              paddingVertical: last.paddingVertical,
+              isHeader: last.isHeader,
+              nestedBlocks: last.nestedBlocks,
+            ),
+          );
+        } else if (block.fillEmptyRowCells) {
+          currentRowCells.add(
+            PrintSpanGridCell(
+              value: const PrintTextCell(''),
+              colSpan: remaining,
+              hasBorder: block.showBorder,
+            ),
+          );
+        }
       }
       gridRows.add(PrintSpanGridRow(cells: currentRowCells));
       currentRowCells = <PrintSpanGridCell>[];
@@ -330,8 +372,20 @@ class PrintBlockRenderers {
           (item.labelWidthRatio ?? block.labelWidthRatio).clamp(0.15, 0.65);
 
       if (itemSpan >= 3 && item.label.isNotEmpty) {
-        final int labelCols =
-            math.max(1, math.min(itemSpan - 1, (itemSpan * ratio).round()));
+        final int labelCols;
+        if (item.labelWidthRatio != null) {
+          labelCols = math.max(
+            1,
+            math.min(itemSpan - 1, (itemSpan * ratio).round()),
+          );
+        } else if (itemSpan >= totalGridCols) {
+          labelCols = math.min(itemSpan - 1, alignedLabelCols);
+        } else {
+          labelCols = math.max(
+            1,
+            math.min(itemSpan - 1, (itemSpan * ratio).round()),
+          );
+        }
         final int valueCols = itemSpan - labelCols;
 
         currentRowCells.add(
@@ -464,10 +518,14 @@ class PrintBlockRenderers {
       ((contentWidth - indexReserve) / 50.0).floor(),
     );
 
-    // 超宽平铺明细表（如 15~30 列 ERP 子表）按可用纸宽自动分带输出，每带保留首列作行锚点，
-    // 彻底杜绝列宽被压扁成 1 字竖排或序号列重叠。
+    // 默认 `PrintTableOverflowMode.autoFit` 始终输出单张完整子表与唯一表头（绝不拆出多个堆叠表头）；
+    // 仅当显式选择 `splitBands` 且列数超纸宽时才按列水平分带。
     final List<List<PrintTableColumn>> colBands = <List<PrintTableColumn>>[];
-    if (visibleCols.length <= maxDataCols || hasEffectiveGroups) {
+    final bool shouldSplitBands =
+        block.overflowMode == PrintTableOverflowMode.splitBands &&
+        visibleCols.length > maxDataCols &&
+        !hasEffectiveGroups;
+    if (!shouldSplitBands) {
       colBands.add(visibleCols);
     } else {
       final PrintTableColumn anchorCol = visibleCols.first;
@@ -513,6 +571,42 @@ class PrintBlockRenderers {
     return allOut;
   }
 
+  static List<double> _resolveSmartColumnWeights(
+    List<PrintTableColumn> visibleCols,
+    List<PrintTableRow> rows,
+  ) {
+    final bool hasCustomFlex = visibleCols.any(
+      (PrintTableColumn c) => c.widthFlex > 0 && (c.widthFlex - 1.0).abs() > 0.01,
+    );
+    if (hasCustomFlex) {
+      return visibleCols
+          .map((PrintTableColumn c) => c.widthFlex > 0 ? c.widthFlex : 1.0)
+          .toList();
+    }
+
+    double visualLen(String text) {
+      double len = 0;
+      for (final int rune in text.runes) {
+        len += rune > 0x7F ? 1.55 : 0.85;
+      }
+      return len;
+    }
+
+    final int sampleCount = math.min(rows.length, 30);
+    return visibleCols.map((PrintTableColumn col) {
+      final double titleW = visualLen(col.title.trim());
+      double maxCellW = 0;
+      for (int i = 0; i < sampleCount; i++) {
+        final String txt = rows[i].cells[col.key]?.plainText.trim() ?? '';
+        if (txt.isEmpty) continue;
+        final double w = visualLen(txt.length > 24 ? txt.substring(0, 24) : txt);
+        if (w > maxCellW) maxCellW = w;
+      }
+      final double effective = math.max(titleW * 0.65, maxCellW);
+      return (0.65 + (effective / 10.0)).clamp(0.7, 2.3);
+    }).toList();
+  }
+
   static List<pw.Widget> _renderTableBand({
     required PrintTableBlock block,
     required List<PrintTableColumn> visibleCols,
@@ -523,13 +617,40 @@ class PrintBlockRenderers {
     required PrintRenderContext ctx,
     required bool allowPageSplit,
   }) {
-    final double dataFlexSum = visibleCols.fold<double>(
+    final int totalColCount = visibleCols.length + (block.showIndexColumn ? 1 : 0);
+    final double avgColPt = contentWidth / math.max(1, totalColCount);
+
+    // 超宽单表自动紧凑字号与内边距，避免文字挤出边框
+    final double effectiveTableFont;
+    final double? compactPadH;
+    if (avgColPt >= 44.0) {
+      effectiveTableFont = ctx.theme.tableFontSize;
+      compactPadH = null;
+    } else if (avgColPt >= 32.0) {
+      effectiveTableFont = math.min(ctx.theme.tableFontSize, 7.2);
+      compactPadH = 2.4;
+    } else if (avgColPt >= 23.0) {
+      effectiveTableFont = math.min(ctx.theme.tableFontSize, 6.2);
+      compactPadH = 1.6;
+    } else {
+      effectiveTableFont = math.min(ctx.theme.tableFontSize, 5.4);
+      compactPadH = 1.0;
+    }
+
+    final List<double> smartDataWeights = _resolveSmartColumnWeights(
+      visibleCols,
+      block.rows,
+    );
+    final double dataFlexSum = smartDataWeights.fold<double>(
       0.0,
-      (double acc, PrintTableColumn c) =>
-          acc + (c.widthFlex > 0 ? c.widthFlex : 1.0),
+      (double acc, double w) => acc + w,
+    );
+    final double minIndexPt = math.min(
+      30.0,
+      math.max(18.0, effectiveTableFont * 3.1),
     );
     final double minIndexRatio =
-        (30.0 / math.max(120.0, contentWidth)).clamp(0.05, 0.14);
+        (minIndexPt / math.max(120.0, contentWidth)).clamp(0.035, 0.14);
     final double safeIndexFlex = math.max(
       block.indexColumnWidthFlex,
       (dataFlexSum * minIndexRatio) / (1.0 - minIndexRatio),
@@ -537,13 +658,45 @@ class PrintBlockRenderers {
 
     final List<double> weights = <double>[
       if (block.showIndexColumn) safeIndexFlex,
-      ...visibleCols.map((PrintTableColumn c) => c.widthFlex > 0 ? c.widthFlex : 1.0),
+      ...smartDataWeights,
     ];
+
+    final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
+    final int maxKeepTableRows = availH < 460 ? 3 : 5;
+    final bool keepBandTogether =
+        !allowPageSplit || block.rows.length <= maxKeepTableRows;
 
     final List<PrintSpanGridRow> gridRows = <PrintSpanGridRow>[];
     final String? headerBgHex = _pdfColorToHex(ctx.theme.tableHeaderBgColor);
     final String? stripeBgHex = _pdfColorToHex(ctx.theme.tableStripeColor);
     final String? summaryBgHex = _pdfColorToHex(ctx.theme.tableSummaryBgColor);
+
+    // 跨页大表（> maxKeepTableRows）将子表标题纳入 repeat 表头带首行，
+    // 既杜绝页底孤立标题，又让后续每页清晰展示当前子表名与列头。
+    final bool embedTitleInHeader = !keepBandTogether && bandTitle != null;
+    if (embedTitleInHeader) {
+      gridRows.add(
+        PrintSpanGridRow(
+          isHeader: true,
+          cells: <PrintSpanGridCell>[
+            PrintSpanGridCell(
+              value: const PrintTextCell(''),
+              colSpan: weights.length,
+              isHeader: true,
+              hasBorder: false,
+              paddingHorizontal: 0,
+              paddingVertical: 2,
+              nestedBlocks: <PrintBlock>[
+                PrintSectionBlock(
+                  id: '${block.id}${bandIdSuffix}_embedded_title',
+                  title: bandTitle,
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    }
 
     // 1. 构建单层或双层分组表头（支持 colspan / rowspan）
     if (hasEffectiveGroups) {
@@ -653,6 +806,7 @@ class PrintBlockRenderers {
                 backgroundColorHex: headerBgHex,
                 alignment: PrintTextAlignment.center,
                 hasBorder: block.showBorder,
+                paddingHorizontal: compactPadH,
               ),
             for (final PrintTableColumn col in visibleCols)
               PrintSpanGridCell(
@@ -665,6 +819,7 @@ class PrintBlockRenderers {
                 backgroundColorHex: headerBgHex,
                 alignment: PrintTextAlignment.center,
                 hasBorder: block.showBorder,
+                paddingHorizontal: compactPadH,
               ),
           ],
         ),
@@ -706,6 +861,7 @@ class PrintBlockRenderers {
                   backgroundColorHex: rowBg,
                   alignment: PrintTextAlignment.center,
                   hasBorder: block.showBorder,
+                  paddingHorizontal: compactPadH,
                 ),
               for (final PrintTableColumn col in visibleCols)
                 PrintSpanGridCell(
@@ -713,6 +869,7 @@ class PrintBlockRenderers {
                   backgroundColorHex: rowBg,
                   alignment: col.alignment,
                   hasBorder: block.showBorder,
+                  paddingHorizontal: compactPadH,
                 ),
             ],
           ),
@@ -720,8 +877,9 @@ class PrintBlockRenderers {
       }
     }
 
-    // 3. 合计行（使用定点 BigInt 缩放算术彻底杜绝浮点误差）
-    if (block.showSummaryRow && block.rows.isNotEmpty) {
+    // 3. 合计行（使用定点 BigInt 缩放算术彻底杜绝浮点误差；抽样预览时仍按全量行统计）
+    final List<PrintTableRow> summaryRows = block.summarySourceRows ?? block.rows;
+    if (block.showSummaryRow && summaryRows.isNotEmpty) {
       final List<PrintSpanGridCell> summaryCells = <PrintSpanGridCell>[];
       if (block.showIndexColumn) {
         summaryCells.add(
@@ -734,6 +892,7 @@ class PrintBlockRenderers {
             backgroundColorHex: summaryBgHex,
             alignment: PrintTextAlignment.center,
             hasBorder: block.showBorder,
+            paddingHorizontal: compactPadH,
           ),
         );
       }
@@ -743,7 +902,7 @@ class PrintBlockRenderers {
         if (!block.showIndexColumn && c == 0 && !col.enableSummary) {
           text = block.summaryRowTitle;
         } else if (col.enableSummary) {
-          text = computeFixedPointSummary(col, block.rows);
+          text = computeFixedPointSummary(col, summaryRows);
         }
         summaryCells.add(
           PrintSpanGridCell(
@@ -751,6 +910,7 @@ class PrintBlockRenderers {
             backgroundColorHex: summaryBgHex,
             alignment: col.alignment,
             hasBorder: block.showBorder,
+            paddingHorizontal: compactPadH,
           ),
         );
       }
@@ -763,21 +923,17 @@ class PrintBlockRenderers {
       rows: gridRows,
       showBorder: block.showBorder,
       repeatHeader: block.repeatHeader,
-      roundedOuterBorder: ctx.theme.tableRoundedOuterBorder,
+      roundedOuterBorder:
+          ctx.theme.tableRoundedOuterBorder && !embedTitleInHeader,
     );
 
-    // 行数较少的子表带整体保持不拆页，避免页底残留孤立表头或标题。
-    final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
-    final int maxKeepTableRows = availH < 460 ? 3 : 5;
-    final bool keepBandTogether =
-        !allowPageSplit || block.rows.length <= maxKeepTableRows;
     final pw.Widget tableWidget = SpanGridRenderer.render(
       block: spanBlock,
       renderContext: ctx,
       nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
           renderBlocks(nested, ctx, allowPageSplit: split),
       allowPageSplit: !keepBandTogether,
-      defaultFontSize: ctx.theme.tableFontSize,
+      defaultFontSize: effectiveTableFont,
     );
 
     if (keepBandTogether) {
@@ -805,7 +961,7 @@ class PrintBlockRenderers {
     }
 
     final List<pw.Widget> out = <pw.Widget>[];
-    if (bandTitle != null) {
+    if (bandTitle != null && !embedTitleInHeader) {
       out.add(
         _renderSection(
           PrintSectionBlock(
