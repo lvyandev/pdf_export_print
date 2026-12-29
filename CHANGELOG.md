@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.2.3] - 2026-12-29
+
+- **布局、分页与数据适配高危修复**：
+  - 修复 `CustomTableLayout` 死分支使 `fieldsPerRow`/`maxColumnsPerRow` 生效，改为可跨页自适应行高 `pw.Table` 消除长表 `TooManyPagesException` 与文本裁切，修复 `labelContentRatio` 与末列双右边框；
+  - 修复 `_isImageField` 子串 `'pic'` 误将 `topic`/`epic`/`typical` 等文本列当图片请求，保留 `moduleId` 并逐行校验子表类型；
+  - 新增 `PDFConfig.maxPages`（默认 100），修复横屏 `PdfPageFormat.landscape` 二次反转、为 `pw.Document` 设置默认中文字体主题、尊重 `moduleConfig.required` 必填报错；
+  - 启用子表跨页重复表头（`repeat: true`）、新增构建级并发缓存 `PDFImageLoader`、修复 `ImageCellRenderer` 33% 撑破列宽与 `TitleModule` 忽略自定义字体。
+
 ## [0.2.2] - 2026-12-28
 
 - **离线中文字体子集化瘦身（100% 本地自包含，零联网依赖）**：

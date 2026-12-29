@@ -105,8 +105,11 @@ class TitleModule extends PDFModule {
     // 获取字体大小
     final fontSize = _config.fontSize ?? context.theme.titleFontSize;
 
-    // 获取字体
-    final font = _config.font ?? context.theme.titleFont;
+    // 获取字体（优先显式配置，其次主题自定义标题字体，最后回退到默认中文字体）
+    final pw.Font? resolvedFont =
+        _config.font ??
+        context.theme.titleFont ??
+        DefaultTheme.getFontByWeight(_getFontWeightValue(_config.fontWeight));
 
     return pw.Container(
       width: context.availableWidth,
@@ -116,12 +119,7 @@ class TitleModule extends PDFModule {
         style: pw.TextStyle(
           color: color,
           fontSize: fontSize,
-          font:
-              _config.font ??
-              DefaultTheme.getFontByWeight(
-                _getFontWeightValue(_config.fontWeight),
-              ) ??
-              font,
+          font: resolvedFont,
           fontWeight: _config.fontWeight,
         ),
         textAlign: _getTextAlign(alignment),
@@ -189,9 +187,13 @@ class TitleModule extends PDFModule {
         fontSize: style.fontSize ?? _config.fontSize,
         fontWeight: style.fontWeight ?? _config.fontWeight,
         alignment: style.alignment ?? _config.alignment,
+        font: style.font ?? _config.font,
         topSpacing: _config.topSpacing,
         bottomSpacing: _config.bottomSpacing,
         titleSpacing: _config.titleSpacing,
+        enabled: _config.enabled,
+        priority: _config.priority,
+        required: _config.required,
       ),
       descriptor: _descriptor,
     );

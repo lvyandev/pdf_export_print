@@ -48,6 +48,9 @@ class CommonTableConfig {
   /// 单元格垂直对齐方式
   final pw.TableCellVerticalAlignment cellVerticalAlignment;
 
+  /// 跨页时是否在每页重复表头行（默认开启）
+  final bool repeatHeader;
+
   const CommonTableConfig({
     this.showBorder = true,
     this.borderColor,
@@ -64,5 +67,6 @@ class CommonTableConfig {
     this.dataAlignment = pw.Alignment.centerLeft,
     this.defaultColumnWidths,
     this.cellVerticalAlignment = pw.TableCellVerticalAlignment.middle,
+    this.repeatHeader = true,
   });
 }

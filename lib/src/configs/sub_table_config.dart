@@ -81,6 +81,9 @@ class SubTableConfig extends BaseModuleConfig {
   /// 单元格垂直对齐方式
   final pw.TableCellVerticalAlignment cellVerticalAlignment;
 
+  /// 跨页时是否在每页重复表头行（默认开启）
+  final bool repeatHeader;
+
   const SubTableConfig({
     this.showBorder = true,
     this.borderColor,
@@ -104,6 +107,7 @@ class SubTableConfig extends BaseModuleConfig {
     this.bottomSpacing = 0.0,
     this.defaultColumnWidths,
     this.cellVerticalAlignment = pw.TableCellVerticalAlignment.middle,
+    this.repeatHeader = true,
     super.enabled = true,
     super.priority = 40,
     super.required = false,
@@ -180,6 +184,7 @@ class SubTableConfig extends BaseModuleConfig {
     double? bottomSpacing,
     List<double>? defaultColumnWidths,
     pw.TableCellVerticalAlignment? cellVerticalAlignment,
+    bool? repeatHeader,
     bool? enabled,
     int? priority,
     bool? required,
@@ -209,6 +214,7 @@ class SubTableConfig extends BaseModuleConfig {
       defaultColumnWidths: defaultColumnWidths ?? this.defaultColumnWidths,
       cellVerticalAlignment:
           cellVerticalAlignment ?? this.cellVerticalAlignment,
+      repeatHeader: repeatHeader ?? this.repeatHeader,
       enabled: enabled ?? this.enabled,
       priority: priority ?? this.priority,
       required: required ?? this.required,

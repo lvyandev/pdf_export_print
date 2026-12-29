@@ -164,7 +164,7 @@ class FieldConfig {
     return TableField(
       label: label,
       value: value?.toString() ?? '',
-      widthPercent: widthPercent ?? 0.33,
+      widthPercent: widthPercent,
       sort: sort,
     );
   }

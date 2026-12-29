@@ -5,6 +5,9 @@ import 'package:pdf_export_print/src/configs/watermark_config.dart';
 
 /// PDF配置类，定义PDF生成的全局配置
 abstract class PDFConfig {
+  /// 默认最大页数限制（替代 dart_pdf 默认的 20 页上限）
+  static const int defaultMaxPages = 100;
+
   /// 页面尺寸
   PdfPageFormat get pageSize;
 
@@ -20,6 +23,9 @@ abstract class PDFConfig {
   /// 水印配置
   WatermarkConfig get watermarkConfig;
 
+  /// 最大允许页数
+  int get maxPages => defaultMaxPages;
+
   /// 创建默认配置
   static PDFConfig defaultConfig() => _DefaultPDFConfig();
 
@@ -34,6 +40,7 @@ class PDFConfigBuilder {
   StyleTheme _theme = DefaultTheme();
   pw.PageOrientation? _orientation = pw.PageOrientation.landscape;
   WatermarkConfig _watermarkConfig = WatermarkConfig.defaultConfig();
+  int _maxPages = PDFConfig.defaultMaxPages;
 
   /// 设置页面尺寸
   PDFConfigBuilder pageSize(PdfPageFormat size) {
@@ -65,6 +72,15 @@ class PDFConfigBuilder {
     return this;
   }
 
+  /// 设置最大允许页数（必须大于 0）
+  PDFConfigBuilder maxPages(int maxPages) {
+    if (maxPages <= 0) {
+      throw ArgumentError.value(maxPages, 'maxPages', '必须大于 0');
+    }
+    _maxPages = maxPages;
+    return this;
+  }
+
   /// 构建配置对象
   PDFConfig build() {
     return _CustomPDFConfig(
@@ -73,6 +89,7 @@ class PDFConfigBuilder {
       theme: _theme,
       orientation: _orientation,
       watermarkConfig: _watermarkConfig,
+      maxPages: _maxPages,
     );
   }
 }
@@ -93,6 +110,9 @@ class _DefaultPDFConfig extends PDFConfig {
 
   @override
   WatermarkConfig get watermarkConfig => WatermarkConfig.defaultConfig();
+
+  @override
+  int get maxPages => PDFConfig.defaultMaxPages;
 }
 
 /// 自定义PDF配置实现
@@ -102,6 +122,7 @@ class _CustomPDFConfig extends PDFConfig {
   final StyleTheme _theme;
   final pw.PageOrientation? _orientation;
   final WatermarkConfig _watermarkConfig;
+  final int _maxPages;
 
   _CustomPDFConfig({
     required PdfPageFormat pageSize,
@@ -109,11 +130,13 @@ class _CustomPDFConfig extends PDFConfig {
     required StyleTheme theme,
     pw.PageOrientation? orientation,
     required WatermarkConfig watermarkConfig,
+    required int maxPages,
   }) : _pageSize = pageSize,
        _margins = margins,
        _theme = theme,
        _orientation = orientation,
-       _watermarkConfig = watermarkConfig;
+       _watermarkConfig = watermarkConfig,
+       _maxPages = maxPages;
 
   @override
   PdfPageFormat get pageSize => _pageSize;
@@ -129,4 +152,7 @@ class _CustomPDFConfig extends PDFConfig {
 
   @override
   WatermarkConfig get watermarkConfig => _watermarkConfig;
+
+  @override
+  int get maxPages => _maxPages;
 }

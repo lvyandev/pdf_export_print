@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdf_export_print/src/configs/configs.dart';
 import 'package:pdf_export_print/src/core/core.dart';
@@ -7,117 +8,198 @@ import 'package:pdf_export_print/src/data/data.dart';
 import 'package:pdf_export_print/src/themes/themes.dart';
 
 /// 自定义表格布局组件
-/// 支持完美的跨列布局效果
+/// 支持跨列布局、自动分页与固有行高自适应
 class CustomTableLayout {
+  static const double _widthEpsilon = 1e-6;
+
   final CustomTableConfig config;
 
   CustomTableLayout({required this.config});
 
-  /// 构建自定义表格
+  /// 构建自定义表格（返回支持跨页拆分的 [pw.Table]，同时兼容单页与 [pw.MultiPage]）
   pw.Widget buildTable(
     List<TableField> fields,
     PDFContext context,
     bool showBorder,
   ) {
-    // 安全检查：防止空字段列表
     if (fields.isEmpty) {
-      return pw.Container();
+      return pw.SizedBox();
     }
 
-    // 按 sort 值升序排列，null值排在最后，相同 sort 值保持原始顺序（稳定排序）
-    final sortedFields = List<TableField>.from(fields);
-    sortedFields.sort((a, b) {
-      // null值排在最后
-      if (a.sort == null && b.sort == null) return 0;
-      if (a.sort == null) return 1; // a排在后面
-      if (b.sort == null) return -1; // b排在后面
+    final List<List<TableField>> rowGroups = _groupFieldsIntoRows(
+      _sortFields(fields),
+    );
+    final PdfColor borderColor = config.borderColor ?? context.theme.borderColor;
+    final double borderWidth = config.borderWidth ?? context.theme.borderWidth;
+    final pw.BorderSide borderSide = pw.BorderSide(
+      color: borderColor,
+      width: borderWidth,
+    );
 
-      // 都不为null时，按升序排列（数值越小越靠前）
-      return a.sort!.compareTo(b.sort!);
-    });
+    final pw.TableBorder? outerBorder = (showBorder || config.showInnerBorder)
+        ? pw.TableBorder(
+            top: showBorder ? borderSide : pw.BorderSide.none,
+            bottom: showBorder ? borderSide : pw.BorderSide.none,
+            left: showBorder ? borderSide : pw.BorderSide.none,
+            right: showBorder ? borderSide : pw.BorderSide.none,
+            horizontalInside: config.showInnerBorder
+                ? borderSide
+                : pw.BorderSide.none,
+          )
+        : null;
 
-    return pw.Container(
-      decoration: showBorder
-          ? pw.BoxDecoration(
-              border: pw.Border.all(
-                color: config.borderColor ?? context.theme.borderColor,
-                width: config.borderWidth ?? context.theme.borderWidth,
+    final List<pw.TableRow> outerRows = rowGroups
+        .map(
+          (List<TableField> rowFields) => pw.TableRow(
+            children: <pw.Widget>[
+              _buildRowTable(
+                rowFields,
+                context,
+                border: config.showInnerBorder
+                    ? pw.TableBorder(verticalInside: borderSide)
+                    : null,
               ),
-            )
-          : null,
-      child: pw.Column(
-        mainAxisSize: pw.MainAxisSize.min, // 防止无限高度
-        children: _buildCustomRows(sortedFields, context, showBorder),
-      ),
+            ],
+          ),
+        )
+        .toList();
+
+    return pw.Table(
+      columnWidths: const <int, pw.TableColumnWidth>{
+        0: pw.FlexColumnWidth(1.0),
+      },
+      border: outerBorder,
+      children: outerRows,
     );
   }
 
-  /// 构建自定义行布局
-  List<pw.Widget> _buildCustomRows(
+  /// 按行构建可独立分页的组件列表（便于直接注入 [pw.MultiPage]）
+  List<pw.Widget> buildTableWidgets(
     List<TableField> fields,
     PDFContext context,
     bool showBorder,
   ) {
-    final List<pw.Widget> rows = [];
-
-    // 使用智能行分配算法
-    final List<List<TableField>> rowGroups = _groupFieldsIntoRows(fields);
-
-    for (int i = 0; i < rowGroups.length; i++) {
-      final rowFields = rowGroups[i];
-      final isLastRow = i == rowGroups.length - 1;
-      rows.add(
-        _buildCustomRow(rowFields, context, config.showInnerBorder, isLastRow),
-      );
+    if (fields.isEmpty) {
+      return const <pw.Widget>[];
     }
 
-    return rows;
+    final List<List<TableField>> rowGroups = _groupFieldsIntoRows(
+      _sortFields(fields),
+    );
+    final PdfColor borderColor = config.borderColor ?? context.theme.borderColor;
+    final double borderWidth = config.borderWidth ?? context.theme.borderWidth;
+    final pw.BorderSide borderSide = pw.BorderSide(
+      color: borderColor,
+      width: borderWidth,
+    );
+
+    final List<pw.Widget> rowWidgets = <pw.Widget>[];
+    for (int i = 0; i < rowGroups.length; i++) {
+      final bool isFirstRow = i == 0;
+      final bool isLastRow = i == rowGroups.length - 1;
+      final pw.TableBorder? rowBorder = (showBorder || config.showInnerBorder)
+          ? pw.TableBorder(
+              top: (showBorder && isFirstRow) ? borderSide : pw.BorderSide.none,
+              bottom: (showBorder && isLastRow)
+                  ? borderSide
+                  : ((config.showInnerBorder && !isLastRow)
+                        ? borderSide
+                        : pw.BorderSide.none),
+              left: showBorder ? borderSide : pw.BorderSide.none,
+              right: showBorder ? borderSide : pw.BorderSide.none,
+              verticalInside: config.showInnerBorder
+                  ? borderSide
+                  : pw.BorderSide.none,
+            )
+          : null;
+
+      rowWidgets.add(_buildRowTable(rowGroups[i], context, border: rowBorder));
+    }
+
+    return rowWidgets;
+  }
+
+  /// 稳定按 sort 值升序排列（null 值排在最后，同值严格保持原始顺序）
+  List<TableField> _sortFields(List<TableField> fields) {
+    final List<({int index, TableField field})> indexed =
+        <({int index, TableField field})>[
+          for (int i = 0; i < fields.length; i++) (index: i, field: fields[i]),
+        ];
+
+    indexed.sort((a, b) {
+      final int? sortA = a.field.sort;
+      final int? sortB = b.field.sort;
+      if (sortA == null && sortB == null) {
+        return a.index.compareTo(b.index);
+      }
+      if (sortA == null) return 1;
+      if (sortB == null) return -1;
+      final int cmp = sortA.compareTo(sortB);
+      return cmp != 0 ? cmp : a.index.compareTo(b.index);
+    });
+
+    return indexed.map((entry) => entry.field).toList();
+  }
+
+  /// 获取规范化后的每行最大列数
+  int get _effectiveMaxColumnsPerRow => config.maxColumnsPerRow.clamp(1, 12);
+
+  /// 获取规范化后的标题:内容总份数比（标题占 1 份，内容占 ratio - 1 份）
+  double get _effectiveLabelContentRatio {
+    final double ratio = config.labelContentRatio;
+    if (!ratio.isFinite || ratio <= 1.0) {
+      return 3.0;
+    }
+    return ratio.clamp(1.2, 10.0);
+  }
+
+  /// 解析单个字段的有效宽度占比（未指定 widthPercent 时按 1 / maxColumnsPerRow 均分）
+  double _resolveFieldWidth(TableField field, double defaultSlotWidth) {
+    final double? configured = field.widthPercent;
+    if (configured == null || !configured.isFinite) {
+      return defaultSlotWidth;
+    }
+    final double clamped = configured.clamp(0.0, 1.0);
+    return clamped > 0.0 ? clamped : defaultSlotWidth;
   }
 
   /// 智能分组字段到行
   List<List<TableField>> _groupFieldsIntoRows(List<TableField> fields) {
-    final List<List<TableField>> rows = [];
-    List<TableField> currentRow = [];
+    final List<List<TableField>> rows = <List<TableField>>[];
+    List<TableField> currentRow = <TableField>[];
     double currentRowSpan = 0.0;
     int currentFieldCount = 0;
 
-    // 获取每行最大字段数（如果配置中有）
-    final int maxFieldsPerRow = config is MainTableConfig
-        ? (config as MainTableConfig).fieldsPerRow
-        : 3; // 默认每行3个字段
+    final int maxFieldsPerRow = _effectiveMaxColumnsPerRow;
+    final double defaultSlotWidth = 1.0 / maxFieldsPerRow;
 
-    for (final field in fields) {
-      // 获取字段的有效宽度百分比
-      final fieldWidth = field.getEffectiveWidthPercent();
+    for (final TableField field in fields) {
+      final double fieldWidth = _resolveFieldWidth(field, defaultSlotWidth);
 
-      // 检查当前行是否还能容纳这个字段（基于百分比和字段数量）
-      final bool rowFullByWidth = currentRowSpan + fieldWidth > 1.0;
+      final bool rowFullByWidth =
+          currentRowSpan + fieldWidth > 1.0 + _widthEpsilon;
       final bool rowFullByCount = currentFieldCount >= maxFieldsPerRow;
 
-      if (rowFullByWidth || rowFullByCount) {
-        // 当前行已满，开始新行
-        if (currentRow.isNotEmpty) {
-          rows.add(currentRow);
-          currentRow = [];
-          currentRowSpan = 0.0;
-          currentFieldCount = 0;
-        }
+      if ((rowFullByWidth || rowFullByCount) && currentRow.isNotEmpty) {
+        rows.add(currentRow);
+        currentRow = <TableField>[];
+        currentRowSpan = 0.0;
+        currentFieldCount = 0;
       }
 
       currentRow.add(field);
       currentRowSpan += fieldWidth;
       currentFieldCount++;
 
-      // 如果当前行正好填满，开始新行
-      if (currentRowSpan >= 1.0 || currentFieldCount >= maxFieldsPerRow) {
+      if (currentRowSpan >= 1.0 - _widthEpsilon ||
+          currentFieldCount >= maxFieldsPerRow) {
         rows.add(currentRow);
-        currentRow = [];
+        currentRow = <TableField>[];
         currentRowSpan = 0.0;
         currentFieldCount = 0;
       }
     }
 
-    // 添加最后一行
     if (currentRow.isNotEmpty) {
       rows.add(currentRow);
     }
@@ -125,248 +207,66 @@ class CustomTableLayout {
     return rows;
   }
 
-  /// 构建自定义行（每行独立计算高度）
-  pw.Widget _buildCustomRow(
+  /// 将单行渲染为 1 行 [pw.Table]，利用 [pw.TableCellVerticalAlignment.full] 自动计算固有行高，
+  /// 避免固定高度估算在多行换行、内边距及 CJK 全角字符下裁切文本；
+  /// 同时仅通过 [pw.TableBorder.verticalInside] 绘制内部竖线，杜绝末列右边框重绘加粗。
+  pw.Table _buildRowTable(
     List<TableField> fields,
-    PDFContext context,
-    bool showBorder,
-    bool isLastRow,
-  ) {
-    // 为当前行独立计算最大高度
-    final rowHeight = _calculateRowHeight(fields, context);
+    PDFContext context, {
+    pw.TableBorder? border,
+  }) {
+    final int maxFieldsPerRow = _effectiveMaxColumnsPerRow;
+    final double slotWidth = 1.0 / maxFieldsPerRow;
+    final double ratio = _effectiveLabelContentRatio;
 
-    return pw.Container(
-      decoration: showBorder
-          ? pw.BoxDecoration(
-              border: pw.Border(
-                bottom: isLastRow
-                    ? pw.BorderSide.none
-                    : pw.BorderSide(
-                        color: config.borderColor ?? context.theme.borderColor,
-                        width: config.borderWidth ?? context.theme.borderWidth,
-                      ),
-              ),
-            )
-          : null,
-      child: pw.Row(
-        crossAxisAlignment: pw.CrossAxisAlignment.start,
-        children: _buildRowWidgets(
-          fields,
-          context,
-          config.showInnerBorder,
-          rowHeight,
-        ),
-      ),
-    );
-  }
+    final List<pw.Widget> cells = <pw.Widget>[];
+    final Map<int, pw.TableColumnWidth> columnWidths =
+        <int, pw.TableColumnWidth>{};
 
-  /// 构建行内组件（使用传入的行高度）
-  List<pw.Widget> _buildRowWidgets(
-    List<TableField> fields,
-    PDFContext context,
-    bool showBorder,
-    double rowHeight, // 使用传入的行高度
-  ) {
-    final List<pw.Widget> widgets = [];
-
-    // 计算当前行所有字段的总宽度
     double totalRowWidth = 0.0;
-    for (final field in fields) {
-      totalRowWidth += field.getEffectiveWidthPercent();
-    }
+    int colIndex = 0;
 
-    for (int i = 0; i < fields.length; i++) {
-      final field = fields[i];
+    for (final TableField field in fields) {
+      final double fieldWidth = _resolveFieldWidth(field, slotWidth);
+      totalRowWidth += fieldWidth;
 
-      // 获取字段的有效宽度百分比
-      final fieldWidth = field.getEffectiveWidthPercent();
+      // 遵循 labelContentRatio：单格字段严格按 1 : (ratio - 1) 划分，
+      // 跨列字段保持标题列与网格首列对齐，窄字段保持正向安全比例。
+      final double labelWidth = math.min(slotWidth, fieldWidth) / ratio;
+      final double contentWidth = math.max(0.001, fieldWidth - labelWidth);
 
-      // 将 widthPercent 转换为 flex 值（基于6等份网格系统）
-      final fieldFlex = (fieldWidth * 6).round().clamp(2, 6); // 最小2份，确保有内容空间
+      columnWidths[colIndex++] = pw.FlexColumnWidth(labelWidth);
+      cells.add(
+        pw.Container(
+          padding: config.cellPadding,
+          alignment: pw.Alignment.topLeft,
+          child: _buildLabelCell(field, context),
+        ),
+      );
 
-      // 在字段内部，标题固定占1份，内容占剩余份数
-      // 标题始终占据 1/6 宽度（固定不变）
-      final labelFlex = 1;
-      // 内容占据：字段总份数 - 标题份数(1)，最小为1
-      final contentFlex = (fieldFlex - 1).clamp(1, 5);
-
-      // 将整个字段作为一个单元，按照 widthPercent 占据行内空间
-      widgets.add(
-        pw.Expanded(
-          flex: fieldFlex,
-          child: pw.Row(
-            crossAxisAlignment: pw.CrossAxisAlignment.start,
-            children: [
-              // 标题部分（固定占1份）
-              pw.Expanded(
-                flex: labelFlex,
-                child: pw.Container(
-                  height: rowHeight,
-                  padding: config.cellPadding,
-                  decoration: (showBorder && config.showInnerBorder)
-                      ? pw.BoxDecoration(
-                          border: pw.Border(
-                            right: pw.BorderSide(
-                              color:
-                                  config.borderColor ??
-                                  context.theme.borderColor,
-                              width:
-                                  config.borderWidth ??
-                                  context.theme.borderWidth,
-                            ),
-                          ),
-                        )
-                      : null,
-                  child: _buildLabelCell(field, context),
-                ),
-              ),
-              // 内容部分（占剩余份数）
-              pw.Expanded(
-                flex: contentFlex,
-                child: pw.Container(
-                  height: rowHeight,
-                  padding: config.cellPadding,
-                  decoration: (showBorder && config.showInnerBorder)
-                      ? pw.BoxDecoration(
-                          border: pw.Border(
-                            right: pw.BorderSide(
-                              color:
-                                  config.borderColor ??
-                                  context.theme.borderColor,
-                              width:
-                                  config.borderWidth ??
-                                  context.theme.borderWidth,
-                            ),
-                          ),
-                        )
-                      : null,
-                  child: _buildContentCell(field, context),
-                ),
-              ),
-            ],
-          ),
+      columnWidths[colIndex++] = pw.FlexColumnWidth(contentWidth);
+      cells.add(
+        pw.Container(
+          padding: config.cellPadding,
+          alignment: pw.Alignment.topLeft,
+          child: _buildContentCell(field, context),
         ),
       );
     }
 
-    // 如果当前行的总宽度小于1.0，添加空白填充
-    if (totalRowWidth < 1.0) {
-      final remainingWidth = 1.0 - totalRowWidth;
-      final remainingFlex = (remainingWidth * 6).round();
-      if (remainingFlex > 0) {
-        widgets.add(
-          pw.Expanded(
-            flex: remainingFlex,
-            child: pw.Container(), // 空白填充
-          ),
-        );
-      }
+    // 不足整行宽度时补充尾部占位单元，使网格对齐且右侧不留缺口
+    if (totalRowWidth < 1.0 - _widthEpsilon) {
+      final double remainingWidth = 1.0 - totalRowWidth;
+      columnWidths[colIndex++] = pw.FlexColumnWidth(remainingWidth);
+      cells.add(pw.SizedBox());
     }
 
-    return widgets;
-  }
-
-  /// 计算行高度（预计算该行所有字段的最大内容高度）
-  double _calculateRowHeight(List<TableField> fields, PDFContext context) {
-    // 使用字体大小作为最小基础高度，适度增加空间
-    final baseFontSize = config.labelFontSize ?? context.theme.defaultFontSize;
-    double maxHeight = baseFontSize * 1.25; // 调整为1.25，提供适度的最小高度
-
-    // availableWidth 已在 PDFContext 创建时扣除左右边距，直接使用并做下限保护
-    final pageWidth = math.max(1.0, context.availableWidth);
-
-    for (int fieldIndex = 0; fieldIndex < fields.length; fieldIndex++) {
-      final field = fields[fieldIndex];
-
-      // 获取字段的有效宽度百分比
-      final fieldWidth = field.getEffectiveWidthPercent();
-
-      // 标题固定占据 1/6 页面宽度
-      final labelWidth = math.max(1.0, pageWidth / 6.0);
-
-      // 内容宽度 = 字段总宽度 - 标题宽度
-      final fieldTotalWidth = pageWidth * fieldWidth;
-      final contentWidth = math.max(1.0, fieldTotalWidth - labelWidth);
-
-      // 估算标题高度（使用实际可用宽度）
-      final labelHeight = _estimateTextHeight(
-        field.label,
-        config.labelFontSize ?? context.theme.defaultFontSize,
-        labelWidth,
-        context,
-      );
-
-      // 估算内容高度（使用实际可用宽度）
-      final contentHeight = _estimateTextHeight(
-        field.value,
-        config.contentFontSize ?? context.theme.defaultFontSize,
-        contentWidth,
-        context,
-      );
-
-      // 取该字段的最大高度
-      final fieldHeight = [
-        labelHeight,
-        contentHeight,
-      ].reduce((a, b) => a > b ? a : b);
-
-      // 更新行的最大高度
-      if (fieldHeight > maxHeight) {
-        maxHeight = fieldHeight;
-      }
-    }
-
-    // 添加padding，移除硬编码缓冲
-    final paddingHeight = (config.cellPadding.top + config.cellPadding.bottom);
-    final finalHeight = maxHeight + paddingHeight; // 只使用真实的padding，不添加硬编码缓冲
-
-    return finalHeight;
-  }
-
-  /// 简化但有效的文本高度计算
-  double _estimateTextHeight(
-    String text,
-    double fontSize,
-    double availableWidth,
-    PDFContext context,
-  ) {
-    if (text.isEmpty) {
-      final emptyHeight = fontSize * 1.25; // 调整空文本高度，与最小基础高度保持一致
-      return emptyHeight;
-    }
-
-    // 改进的高度计算，提高字符宽度估算精度
-    final lines = text.split('\n').length; // 显式换行
-
-    // 改进字符宽度估算：中文字符通常比英文字符宽
-    final chineseCharCount = text.runes
-        .where((rune) => rune > 0x4E00 && rune < 0x9FFF)
-        .length;
-    final englishCharCount = text.length - chineseCharCount;
-
-    final safeWidth = math.max(1.0, availableWidth);
-    final estimatedTextWidth =
-        (chineseCharCount * fontSize * 1.0) +
-        (englishCharCount * fontSize * 0.5);
-    final estimatedLines = (estimatedTextWidth / safeWidth).ceil();
-
-    final totalLines = [lines, estimatedLines].reduce((a, b) => a > b ? a : b);
-
-    // 调整行高倍数，为多行文本提供适度空间
-    final baseHeight = fontSize * 1.25; // 从1.4调整为1.25，提供适度垂直空间
-    final calculatedHeight = totalLines * baseHeight;
-
-    // 为多行文本增加适度的安全边距
-    double finalHeight;
-    if (totalLines > 3) {
-      // 超过3行的文本使用适度缓冲
-      finalHeight = calculatedHeight * 1.08;
-    } else {
-      // 短文本使用小幅缓冲
-      finalHeight = calculatedHeight * 1.05;
-    }
-
-    return finalHeight;
+    return pw.Table(
+      columnWidths: columnWidths,
+      border: border,
+      defaultVerticalAlignment: pw.TableCellVerticalAlignment.full,
+      children: <pw.TableRow>[pw.TableRow(children: cells)],
+    );
   }
 
   /// 构建标题单元格

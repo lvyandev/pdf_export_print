@@ -1,8 +1,10 @@
 import 'dart:developer';
 
+import 'package:http/http.dart' as http;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:pdf_export_print/src/configs/watermark_config.dart';
+import 'package:pdf_export_print/src/constants/adapter_constants.dart';
 import 'package:pdf_export_print/src/core/core.dart';
 import 'package:pdf_export_print/src/themes/themes.dart';
 
@@ -12,8 +14,15 @@ import 'package:pdf_export_print/src/themes/themes.dart';
 class PDFPrintBuilder {
   PDFConfig? _config;
   DataAdapter? _dataAdapter;
+  http.Client? _httpClient;
   final List<PDFModule> _modules = [];
   final List<PDFModule> _manualModules = [];
+
+  /// 设置可选的 HTTP 客户端（用于图片加载，外部注入时由调用方管理其生命周期）
+  PDFPrintBuilder withHttpClient(http.Client? client) {
+    _httpClient = client;
+    return this;
+  }
 
   /// 设置PDF配置
   ///
@@ -71,15 +80,18 @@ class PDFPrintBuilder {
       throw StateError('数据适配器未设置，请调用withDataAdapter()方法');
     }
 
+    // 创建本次构建作用域的图片加载器（复用于 Logo / 子表等所有图片请求）
+    final PDFImageLoader imageLoader = PDFImageLoader(client: _httpClient);
+
     // 创建PDF上下文
-    final context = _createPDFContext();
+    final context = _createPDFContext(imageLoader: imageLoader);
 
     // 渲染所有模块
     final List<pw.Widget> allWidgets = [];
 
-    // 预处理：创建包含优先级信息的描述符列表，实现单循环优化
+    // 预处理：创建包含优先级与必需标记的描述符列表，实现单循环优化
     final descriptorWithPriorities =
-        <({ModuleDescriptor descriptor, int priority})>[];
+        <({ModuleDescriptor descriptor, int priority, bool required})>[];
 
     for (final descriptor in _dataAdapter!.config.moduleDescriptors) {
       final moduleConfig = _dataAdapter!.config.moduleConfigs[descriptor.type];
@@ -87,6 +99,7 @@ class PDFPrintBuilder {
         descriptorWithPriorities.add((
           descriptor: descriptor,
           priority: moduleConfig.priority,
+          required: moduleConfig.required,
         ));
       }
     }
@@ -97,47 +110,86 @@ class PDFPrintBuilder {
     // 每次构建重建有效模块列表，保留调用方手动 addModule 注册且未被适配器覆盖的模块
     _modules.clear();
 
-    // 单循环处理所有排序后的描述符
     final Set<String> renderedModuleIds = <String>{};
-    for (final item in descriptorWithPriorities) {
-      final descriptor = item.descriptor;
+    final Set<ModuleType> renderedModuleTypes = <ModuleType>{};
 
-      try {
-        // 使用适配器将描述符转换为模块实例
-        final module = _dataAdapter!.adaptModule(descriptor);
-        if (module != null && module.canRender(module.descriptor)) {
-          log('开始渲染模块: ${module.descriptor}');
-          _modules.add(module);
-          renderedModuleIds.add(module.descriptor.moduleId);
-          final widgets = await module.render(module.descriptor, context);
-          allWidgets.addAll(widgets);
+    try {
+      // 单循环处理所有排序后的描述符
+      for (final item in descriptorWithPriorities) {
+        final descriptor = item.descriptor;
+
+        try {
+          // 使用适配器将描述符转换为模块实例
+          final module = _dataAdapter!.adaptModule(descriptor);
+          if (module != null && module.canRender(module.descriptor)) {
+            log('开始渲染模块: ${module.descriptor}');
+            _modules.add(module);
+            renderedModuleIds.add(module.descriptor.moduleId);
+            final widgets = await module.render(module.descriptor, context);
+            if (widgets.isNotEmpty) {
+              renderedModuleTypes.add(descriptor.type);
+              allWidgets.addAll(widgets);
+            }
+          }
+        } catch (e) {
+          log('模块 ${descriptor.moduleId} 渲染失败: $e');
+          if (item.required) {
+            throw PDFBuildException('必需模块 ${descriptor.moduleId} 渲染失败', e);
+          }
         }
-      } catch (e) {
-        // 记录错误但继续处理其他模块
-        log('模块 ${descriptor.moduleId} 渲染失败: $e');
       }
+
+      for (final manualModule in _manualModules) {
+        if (renderedModuleIds.contains(manualModule.descriptor.moduleId)) {
+          continue;
+        }
+        final adapterModuleConfig =
+            _dataAdapter!.config.moduleConfigs[manualModule.descriptor.type];
+        final bool isRequired =
+            manualModule.config.required ||
+            (adapterModuleConfig?.enabled == true &&
+                adapterModuleConfig?.required == true);
+        try {
+          if (manualModule.canRender(manualModule.descriptor)) {
+            _modules.add(manualModule);
+            final widgets = await manualModule.render(
+              manualModule.descriptor,
+              context,
+            );
+            if (widgets.isNotEmpty) {
+              renderedModuleTypes.add(manualModule.descriptor.type);
+              allWidgets.addAll(widgets);
+            }
+          }
+        } catch (e) {
+          log('手动模块 ${manualModule.descriptor.moduleId} 渲染失败: $e');
+          if (isRequired) {
+            throw PDFBuildException(
+              '必需模块 ${manualModule.descriptor.moduleId} 渲染失败',
+              e,
+            );
+          }
+        }
+      }
+
+      // 校验所有启用且标记为 required 的模块是否均已成功渲染
+      for (final entry in _dataAdapter!.config.moduleConfigs.entries) {
+        if (entry.value.enabled &&
+            entry.value.required &&
+            !renderedModuleTypes.contains(entry.key)) {
+          throw PDFBuildException('必需模块 ${entry.key.value} 缺少有效数据或未成功渲染');
+        }
+      }
+    } finally {
+      imageLoader.dispose();
     }
 
-    for (final manualModule in _manualModules) {
-      if (renderedModuleIds.contains(manualModule.descriptor.moduleId)) {
-        continue;
-      }
-      try {
-        if (manualModule.canRender(manualModule.descriptor)) {
-          _modules.add(manualModule);
-          final widgets = await manualModule.render(
-            manualModule.descriptor,
-            context,
-          );
-          allWidgets.addAll(widgets);
-        }
-      } catch (e) {
-        log('手动模块 ${manualModule.descriptor.moduleId} 渲染失败: $e');
-      }
-    }
-
-    // 创建PDF文档
-    final pdf = pw.Document();
+    // 创建PDF文档（注入已加载的中文字体主题，避免默认文本或占位符回退到无中文支持的 Helvetica）
+    final pw.ThemeData? documentTheme = _createDocumentTheme();
+    final pdf = pw.Document(theme: documentTheme);
+    final int effectiveMaxPages = _config!.maxPages > 0
+        ? _config!.maxPages
+        : PDFConfig.defaultMaxPages;
 
     // 添加页面到PDF
     if (allWidgets.isNotEmpty) {
@@ -149,6 +201,7 @@ class PDFPrintBuilder {
         pdf.addPage(
           pw.MultiPage(
             pageTheme: pageTheme,
+            maxPages: effectiveMaxPages,
             build: (pw.Context pdfContext) => allWidgets,
           ),
         );
@@ -159,6 +212,7 @@ class PDFPrintBuilder {
             pageFormat: _config!.pageSize,
             orientation: _config!.orientation,
             margin: _config!.margins,
+            maxPages: effectiveMaxPages,
             build: (pw.Context pdfContext) => allWidgets,
           ),
         );
@@ -177,6 +231,28 @@ class PDFPrintBuilder {
     }
 
     return pdf;
+  }
+
+  /// 构建文档级默认字体主题
+  pw.ThemeData? _createDocumentTheme() {
+    final pw.Font? baseFont =
+        _config!.theme.defaultFont ?? DefaultTheme.getFontByWeight(400);
+    final pw.Font? boldFont =
+        _config!.theme.boldFont ??
+        DefaultTheme.getFontByWeight(700) ??
+        baseFont;
+    if (baseFont == null && boldFont == null) {
+      return null;
+    }
+
+    final pw.Font resolvedBase = baseFont ?? boldFont!;
+    final pw.Font resolvedBold = boldFont ?? resolvedBase;
+    return pw.ThemeData.withFont(
+      base: resolvedBase,
+      bold: resolvedBold,
+      italic: resolvedBase,
+      boldItalic: resolvedBold,
+    );
   }
 
   /// 创建页面主题（包含水印）
@@ -231,7 +307,7 @@ class PDFPrintBuilder {
         margin: _config!.margins,
         buildBackground: (pw.Context context) => pw.FullPage(
           ignoreMargins: true,
-          child: _positionWatermark(watermarkWidget!, watermarkConfig.position),
+          child: _positionWatermark(watermarkWidget!, watermarkConfig),
         ),
       );
     } else {
@@ -242,50 +318,15 @@ class PDFPrintBuilder {
         margin: _config!.margins,
         buildForeground: (pw.Context context) => pw.FullPage(
           ignoreMargins: true,
-          child: _positionWatermark(watermarkWidget!, watermarkConfig.position),
+          child: _positionWatermark(watermarkWidget!, watermarkConfig),
         ),
       );
     }
   }
 
-  /// 根据位置配置水印
-  pw.Widget _positionWatermark(
-    pw.Widget watermark,
-    WatermarkPosition position,
-  ) {
-    pw.Alignment alignment;
-
-    switch (position) {
-      case WatermarkPosition.topLeft:
-        alignment = pw.Alignment.topLeft;
-        break;
-      case WatermarkPosition.topCenter:
-        alignment = pw.Alignment.topCenter;
-        break;
-      case WatermarkPosition.topRight:
-        alignment = pw.Alignment.topRight;
-        break;
-      case WatermarkPosition.centerLeft:
-        alignment = pw.Alignment.centerLeft;
-        break;
-      case WatermarkPosition.center:
-        alignment = pw.Alignment.center;
-        break;
-      case WatermarkPosition.centerRight:
-        alignment = pw.Alignment.centerRight;
-        break;
-      case WatermarkPosition.bottomLeft:
-        alignment = pw.Alignment.bottomLeft;
-        break;
-      case WatermarkPosition.bottomCenter:
-        alignment = pw.Alignment.bottomCenter;
-        break;
-      case WatermarkPosition.bottomRight:
-        alignment = pw.Alignment.bottomRight;
-        break;
-    }
-
-    return pw.Align(alignment: alignment, child: watermark);
+  /// 根据位置配置水印（复用 WatermarkConfig.getAlignment() 避免重复映射）
+  pw.Widget _positionWatermark(pw.Widget watermark, WatermarkConfig config) {
+    return pw.Align(alignment: config.getAlignment(), child: watermark);
   }
 
   /// 创建文本水印组件
@@ -302,7 +343,8 @@ class PDFPrintBuilder {
       style: pw.TextStyle(
         fontSize: config.fontSize ?? 48,
         color: baseColor,
-        font: config.font ??
+        font:
+            config.font ??
             _config?.theme.defaultFont ??
             DefaultTheme.getFontByWeight(400),
         fontWeight: config.fontWeight,
@@ -312,41 +354,47 @@ class PDFPrintBuilder {
     );
   }
 
-  /// 创建图片水印组件
+  /// 创建图片水印组件（对损坏或不可解码字节安全降级返回 null）
   ///
   /// ### 参数
   /// - [config] 水印配置
   /// ### 返回值
-  /// 图片水印组件
-  pw.Widget _createImageWatermark(WatermarkConfig config) {
-    final image = pw.MemoryImage(config.imageData!);
+  /// 图片水印组件，字节无效时返回 null
+  pw.Widget? _createImageWatermark(WatermarkConfig config) {
+    final imageData = config.imageData;
+    if (imageData == null || imageData.isEmpty) {
+      return null;
+    }
 
-    return pw.Watermark(
-      child: pw.Image(image),
-      angle: config.rotation,
-      fit: pw.BoxFit.contain,
-    );
+    try {
+      final image = pw.MemoryImage(imageData);
+      return pw.Watermark(
+        child: pw.Image(image),
+        angle: config.rotation,
+        fit: pw.BoxFit.contain,
+      );
+    } catch (e) {
+      log('图片水印解码失败，已跳过水印: $e');
+      return null;
+    }
   }
 
   /// 创建PDF上下文
-  PDFContext _createPDFContext() {
+  PDFContext _createPDFContext({PDFImageLoader? imageLoader}) {
     final pageSize = _config!.pageSize;
     final margins = _config!.margins;
     final orientation = _config!.orientation;
 
-    // 根据页面方向调整页面尺寸
-    late final double actualWidth;
-    late final double actualHeight;
+    // 与 dart_pdf PageTheme.mustRotate 保持一致：仅在实际方向与目标方向相反时交换宽高，
+    // 防止 PdfPageFormat.a4.landscape + PageOrientation.landscape 被二次反转回竖屏尺寸。
+    final bool shouldSwap =
+        (orientation == pw.PageOrientation.landscape &&
+            pageSize.width < pageSize.height) ||
+        (orientation == pw.PageOrientation.portrait &&
+            pageSize.width > pageSize.height);
 
-    if (orientation == pw.PageOrientation.landscape) {
-      // 横向模式：宽高交换
-      actualWidth = pageSize.height;
-      actualHeight = pageSize.width;
-    } else {
-      // 竖向模式或null（默认竖向）：保持原始尺寸
-      actualWidth = pageSize.width;
-      actualHeight = pageSize.height;
-    }
+    final double actualWidth = shouldSwap ? pageSize.height : pageSize.width;
+    final double actualHeight = shouldSwap ? pageSize.width : pageSize.height;
 
     // 计算可用区域
     final double availableWidth = actualWidth - margins.left - margins.right;
@@ -358,6 +406,7 @@ class PDFPrintBuilder {
       currentPage: 1,
       theme: _config!.theme,
       margins: margins,
+      imageLoader: imageLoader,
     );
   }
 
@@ -446,6 +495,7 @@ class PDFPrintBuilder {
   void reset() {
     _config = null;
     _dataAdapter = null;
+    _httpClient = null;
     _manualModules.clear();
     _modules.clear();
   }

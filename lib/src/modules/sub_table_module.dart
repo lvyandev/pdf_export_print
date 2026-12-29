@@ -35,6 +35,7 @@ class SubTableModule extends PDFModule {
         dataAlignment: _config.dataAlignment,
         defaultColumnWidths: _config.defaultColumnWidths,
         cellVerticalAlignment: _config.cellVerticalAlignment,
+        repeatHeader: _config.repeatHeader,
       ),
     );
   }

@@ -48,6 +48,79 @@ class TypeSafeDataAdapter extends DataAdapter {
     'pexels.com',
   ];
 
+  static const Set<String> _imageExtensions = <String>{
+    '.jpg',
+    '.jpeg',
+    '.png',
+    '.gif',
+    '.webp',
+    '.svg',
+    '.bmp',
+  };
+
+  static const Set<String> _imageFieldTokens = <String>{
+    'image',
+    'img',
+    'photo',
+    'pic',
+    'picture',
+    'avatar',
+    'logo',
+    'icon',
+    'sign',
+    'signature',
+  };
+
+  static const Set<String> _nonImageSuffixTokens = <String>{
+    'remark',
+    'remarks',
+    'note',
+    'notes',
+    'count',
+    'num',
+    'number',
+    'size',
+    'name',
+    'title',
+    'desc',
+    'description',
+    'text',
+    'type',
+    'status',
+    'time',
+    'date',
+    'id',
+  };
+
+  static const List<String> _chineseImageKeywords = <String>[
+    '图片',
+    '照片',
+    '头像',
+    '签名',
+    '签字',
+    '徽标',
+  ];
+
+  static const List<String> _chineseNonImageSuffixes = <String>[
+    '备注',
+    '说明',
+    '数量',
+    '个数',
+    '名称',
+    '名字',
+    '标题',
+    '类型',
+    '状态',
+    '时间',
+    '日期',
+    '大小',
+    '尺寸',
+    '编号',
+  ];
+
+  static final RegExp _camelBoundaryPattern = RegExp(r'(?<=[a-z0-9])(?=[A-Z])');
+  static final RegExp _tokenSplitPattern = RegExp(r'[^a-zA-Z0-9]+');
+
   /// 构造函数
   TypeSafeDataAdapter({DataAdapterConfig? config})
     : super(config ?? DataAdapterConfig.defaultConfig()) {
@@ -151,6 +224,51 @@ class TypeSafeDataAdapter extends DataAdapter {
     return config.getSupportedModules();
   }
 
+  bool _hasImageExtension(String pathOrUrl) {
+    final String lower = pathOrUrl.toLowerCase();
+    for (final String ext in _imageExtensions) {
+      if (lower.endsWith(ext)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _isHttpUrl(String value) {
+    if (value.isEmpty) return false;
+    final String lower = value.toLowerCase();
+    if (!lower.startsWith('http://') && !lower.startsWith('https://')) {
+      return false;
+    }
+    final Uri? uri = Uri.tryParse(value);
+    return uri != null &&
+        (uri.scheme == 'http' || uri.scheme == 'https') &&
+        uri.host.isNotEmpty;
+  }
+
+  bool _isDataImageUri(String value) {
+    if (value.isEmpty) return false;
+    final String lower = value.toLowerCase();
+    return lower.startsWith('data:image/') && value.contains(',');
+  }
+
+  bool _isImagePath(String value) {
+    if (value.isEmpty || value.contains('\n') || value.contains('\r')) {
+      return false;
+    }
+    final String lower = value.toLowerCase();
+    if (!_hasImageExtension(lower)) {
+      return false;
+    }
+    if (lower.startsWith('file://')) {
+      return true;
+    }
+    if (value.contains(' ')) {
+      return false;
+    }
+    return value.contains('/') || value.contains('\\');
+  }
+
   /// 检查字符串是否为图片URL
   ///
   /// ### 参数
@@ -158,49 +276,62 @@ class TypeSafeDataAdapter extends DataAdapter {
   /// ### 返回值
   /// 如果是图片URL返回true，否则返回false
   bool _isImageUrl(String value) {
-    if (value.isEmpty) return false;
-
-    // 检查是否以http/https开头
-    if (!value.startsWith('http://') && !value.startsWith('https://')) {
-      return false;
-    }
+    if (!_isHttpUrl(value)) return false;
 
     try {
       final uri = Uri.parse(value);
       final host = uri.host.toLowerCase();
 
       // 检查是否是已知的图片服务域名
-      if (imageServiceDomains.any((domain) => host.contains(domain))) {
+      if (imageServiceDomains.any(
+        (domain) => host == domain || host.endsWith('.$domain'),
+      )) {
         return true;
       }
 
       // 检查文件扩展名
-      final path = uri.path.toLowerCase();
-      return path.endsWith('.jpg') ||
-          path.endsWith('.jpeg') ||
-          path.endsWith('.png') ||
-          path.endsWith('.gif') ||
-          path.endsWith('.webp') ||
-          path.endsWith('.svg');
+      return _hasImageExtension(uri.path);
     } catch (e) {
       return false;
     }
   }
 
-  /// 检查字段名是否包含图片相关关键词
+  /// 检查字段名是否表示图片字段（基于词边界/词元匹配，避免将 topic/epic/typical/imageRemark/photoCount/logoName 误判为图片）
   ///
   /// ### 参数
   /// - [fieldName] 字段名
   /// ### 返回值
-  /// 如果字段名包含图片关键词返回true，否则返回false
+  /// 如果字段名明确表示图片字段返回true，否则返回false
   bool _isImageField(String fieldName) {
-    final lowerFieldName = fieldName.toLowerCase();
-    return lowerFieldName.contains('图片') ||
-        lowerFieldName.contains('image') ||
-        lowerFieldName.contains('photo') ||
-        lowerFieldName.contains('pic') ||
-        lowerFieldName.contains('avatar') ||
-        lowerFieldName.contains('logo');
+    final String trimmed = fieldName.trim();
+    if (trimmed.isEmpty) return false;
+
+    // 检查中文图片关键词并排除元信息后缀（如“图片备注”“照片数量”）
+    for (final String keyword in _chineseImageKeywords) {
+      if (trimmed.contains(keyword)) {
+        final bool hasNonImageSuffix = _chineseNonImageSuffixes.any(
+          trimmed.endsWith,
+        );
+        if (!hasNonImageSuffix) {
+          return true;
+        }
+      }
+    }
+
+    // 拆分 camelCase / snake_case / kebab-case 为独立词元做精确匹配
+    final List<String> tokens = trimmed
+        .replaceAll(_camelBoundaryPattern, '_')
+        .split(_tokenSplitPattern)
+        .map((String token) => token.toLowerCase())
+        .where((String token) => token.isNotEmpty)
+        .toList();
+    if (tokens.isEmpty) return false;
+
+    if (_nonImageSuffixTokens.contains(tokens.last)) {
+      return false;
+    }
+
+    return tokens.any(_imageFieldTokens.contains);
   }
 
   /// 智能创建TableField，支持图片检测
@@ -230,13 +361,20 @@ class TypeSafeDataAdapter extends DataAdapter {
       );
     }
 
-    // 如果是字符串类型，检查是否为图片URL
+    // 如果是字符串类型，仅在值本身为有效图片 URL / data:image / 图片路径时构造 ImageContent，
+    // 绝不把普通文本列（如 topic、epic、typical、imageRemark、photoCount、logoName）误判为图片。
     if (rawValue is String) {
       final stringValue = rawValue.trim();
 
-      // 检查是否为图片URL（通过URL格式或字段名判断）
-      if ((_isImageUrl(stringValue) || _isImageField(originalHeader)) &&
-          stringValue.isNotEmpty) {
+      final bool isDirectImageSource =
+          _isImageUrl(stringValue) ||
+          _isDataImageUri(stringValue) ||
+          _isImagePath(stringValue);
+      final bool isFieldScopedHttpImage =
+          _isImageField(originalHeader) && _isHttpUrl(stringValue);
+
+      if (stringValue.isNotEmpty &&
+          (isDirectImageSource || isFieldScopedHttpImage)) {
         return TableField(
           label: displayHeader,
           value: '[img]', // 显示占位文本
@@ -334,8 +472,13 @@ class TypeSafeDataAdapter extends DataAdapter {
 
     if (logoUrl.isEmpty) return null;
 
-    // 返回新的LogoData对象
-    return LogoData(logoUrl: logoUrl, width: width, height: height);
+    // 返回新的LogoData对象，保留 descriptor.moduleId
+    return LogoData(
+      logoUrl: logoUrl,
+      width: width,
+      height: height,
+      moduleId: descriptor.moduleId,
+    );
   }
 
   /// 适配标题数据
@@ -380,8 +523,13 @@ class TypeSafeDataAdapter extends DataAdapter {
 
     if (titles.isEmpty) return null;
 
-    // 返回新的TitleData对象
-    return TitleData(titles: titles, color: color, alignment: alignment);
+    // 返回新的TitleData对象，保留 descriptor.moduleId
+    return TitleData(
+      titles: titles,
+      color: color,
+      alignment: alignment,
+      moduleId: descriptor.moduleId,
+    );
   }
 
   /// 适配主表数据
@@ -414,18 +562,12 @@ class TypeSafeDataAdapter extends DataAdapter {
         );
         fields.add(fieldConfig.toTableField(value, label));
       } else {
-        // 如果没有字段配置，使用默认配置（支持模块上下文）
+        // 如果没有字段配置，使用默认配置（不硬编码 widthPercent，以便遵循 fieldsPerRow）
         final label = config.fieldLabelConfig.getLabelWithModule(
           key,
           descriptor.moduleId,
         );
-        fields.add(
-          TableField(
-            label: label,
-            value: value?.toString() ?? '',
-            widthPercent: 0.33,
-          ),
-        );
+        fields.add(TableField(label: label, value: value?.toString() ?? ''));
       }
     });
 
@@ -491,8 +633,11 @@ class TypeSafeDataAdapter extends DataAdapter {
       }
     });
 
-    // 返回MainTableData用于页脚
-    return MainTableData.forFooter(fields: fields);
+    // 返回MainTableData用于页脚，保留 descriptor.moduleId
+    return MainTableData.forFooter(
+      fields: fields,
+      moduleId: descriptor.moduleId,
+    );
   }
 
   /// 创建SubTableData对象
@@ -563,16 +708,24 @@ class TypeSafeDataAdapter extends DataAdapter {
     final columnWidthConfig =
         moduleConfig?.getColumnWidthsFromFieldConfigs() ?? <String, double>{};
 
-    // 转换数据行为TableField列表
-    final List<List<TableField>> rows = dataList.map((item) {
-      final itemMap = item as Map<String, dynamic>;
+    // 转换数据行为TableField列表（逐行校验类型，避免非 Map 行触发未捕获 TypeError）
+    final List<List<TableField>> rows = <List<TableField>>[];
+    for (int rowIndex = 0; rowIndex < dataList.length; rowIndex++) {
+      final item = dataList[rowIndex];
+      if (item is! Map<String, dynamic>) {
+        throw ArgumentError(
+          'Each item in table data must be a Map<String, dynamic>, '
+          'but item at index $rowIndex is ${item.runtimeType}',
+        );
+      }
+      final itemMap = item;
       final rowFields = <TableField>[];
 
       // 遍历每个表头，创建对应的TableField
       for (int i = 0; i < originalHeaders.length; i++) {
         final originalHeader = originalHeaders[i]; // 原始字段名
         final displayHeader = headers[i]; // 显示标签
-        final rawValue = itemMap[originalHeader]; // 保持原始数据类型
+        final cellRawValue = itemMap[originalHeader]; // 保持原始数据类型
 
         // 获取字段配置（用于排序和列宽）
         final fieldConfig = moduleConfig?.getFieldConfig(originalHeader);
@@ -592,7 +745,7 @@ class TypeSafeDataAdapter extends DataAdapter {
         final tableField = _createTableFieldWithImageDetection(
           originalHeader: originalHeader,
           displayHeader: displayHeader,
-          rawValue: rawValue,
+          rawValue: cellRawValue,
           widthPercent: widthPercent,
           sort: fieldConfig?.sort,
         );
@@ -600,8 +753,8 @@ class TypeSafeDataAdapter extends DataAdapter {
         rowFields.add(tableField);
       }
 
-      return rowFields;
-    }).toList();
+      rows.add(rowFields);
+    }
 
     return SubTableData(
       headers: headers,

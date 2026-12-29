@@ -1,9 +1,11 @@
+import 'dart:math' as math;
+
 import 'package:pdf/widgets.dart' as pw;
+import 'package:pdf_export_print/src/components/cell_renderer.dart';
+import 'package:pdf_export_print/src/configs/common_table_config.dart';
 import 'package:pdf_export_print/src/core/core.dart';
 import 'package:pdf_export_print/src/data/table_field.dart';
 import 'package:pdf_export_print/src/themes/themes.dart';
-import 'package:pdf_export_print/src/configs/common_table_config.dart';
-import 'package:pdf_export_print/src/components/cell_renderer.dart';
 
 /// 通用表格组件
 class CommonTableWidget {
@@ -19,41 +21,93 @@ class CommonTableWidget {
     PDFContext context, {
     List<double>? columnWidths,
   }) async {
-    // 处理表头排序（基于 TableField 的 sort 属性）
+    // 处理表头排序（基于 TableField 的 sort 属性，保留全部表头）
     final sortedData = _sortTableDataWithFields(headers, rows);
     final List<String> sortedHeaders = sortedData['headers'] as List<String>;
     final List<List<TableField>> sortedRows =
         sortedData['rows'] as List<List<TableField>>;
 
+    if (sortedHeaders.isEmpty) {
+      return pw.SizedBox();
+    }
+
     // 如果没有提供列宽，从 TableField 中提取
     final effectiveColumnWidths =
         columnWidths ?? _extractColumnWidthsFromFields(sortedRows);
 
-    // 构建表格行（异步）
-    final List<pw.TableRow> tableRows = [];
-
-    // 添加表头行
-    tableRows.add(_buildHeaderRow(sortedHeaders, context));
-
-    // 添加数据行（异步处理）
-    for (final row in sortedRows) {
-      final tableRow = await _buildDataRowWithFields(
-        row,
-        sortedHeaders.length,
-        context,
-      );
-      tableRows.add(tableRow);
-    }
-
-    return pw.Table(
-      columnWidths: _buildColumnWidths(
-        sortedHeaders.length,
-        effectiveColumnWidths,
-      ),
-      border: _config.showBorder ? _createTableBorder(context) : null,
-      defaultVerticalAlignment: _config.cellVerticalAlignment,
-      children: tableRows,
+    // 预先计算归一化后的列宽占比，确保图片等单元格严格受限于所在列宽
+    final List<double> columnFractions = _resolveNormalizedColumnFractions(
+      sortedHeaders.length,
+      effectiveColumnWidths,
     );
+
+    // 复用构建期共享的图片加载器；独立调用时创建作用域加载器并在结束时关闭
+    final bool ownsLoader = context.imageLoader == null;
+    final PDFImageLoader effectiveLoader =
+        context.imageLoader ?? PDFImageLoader();
+    final PDFContext effectiveContext = ownsLoader
+        ? context.copyWith(imageLoader: effectiveLoader)
+        : context;
+
+    try {
+      // 有界并发预拉取并去重缓存表格内所有图片 URL，避免多行重复或失效链接串行超时
+      final List<String> imageUrls = _collectImageUrls(
+        sortedRows,
+        sortedHeaders.length,
+      );
+      if (imageUrls.isNotEmpty) {
+        await effectiveLoader.prefetch(imageUrls);
+      }
+
+      // 构建表格行（异步）
+      final List<pw.TableRow> tableRows = <pw.TableRow>[];
+
+      // 添加表头行（跨页重复表头）
+      tableRows.add(_buildHeaderRow(sortedHeaders, effectiveContext));
+
+      // 添加数据行（异步处理）
+      for (final row in sortedRows) {
+        final tableRow = await _buildDataRowWithFields(
+          row,
+          sortedHeaders.length,
+          columnFractions,
+          effectiveContext,
+        );
+        tableRows.add(tableRow);
+      }
+
+      return pw.Table(
+        columnWidths: _buildColumnWidths(
+          sortedHeaders.length,
+          effectiveColumnWidths,
+        ),
+        border: _config.showBorder ? _createTableBorder(effectiveContext) : null,
+        defaultVerticalAlignment: _config.cellVerticalAlignment,
+        children: tableRows,
+      );
+    } finally {
+      if (ownsLoader) {
+        effectiveLoader.dispose();
+      }
+    }
+  }
+
+  /// 收集表格所有图片单元格的 URL
+  List<String> _collectImageUrls(
+    List<List<TableField>> rows,
+    int expectedColumns,
+  ) {
+    final List<String> urls = <String>[];
+    for (final List<TableField> row in rows) {
+      final int limit = math.min(row.length, expectedColumns);
+      for (int i = 0; i < limit; i++) {
+        final CellContent content = row[i].effectiveContent;
+        if (content is ImageContent && content.imageUrl.trim().isNotEmpty) {
+          urls.add(content.imageUrl);
+        }
+      }
+    }
+    return urls;
   }
 
   /// 构建列宽配置
@@ -63,7 +117,8 @@ class CommonTableWidget {
   ) {
     if (widths != null && widths.length == columnCount) {
       return {
-        for (int i = 0; i < columnCount; i++) i: pw.FlexColumnWidth(widths[i]),
+        for (int i = 0; i < columnCount; i++)
+          i: pw.FlexColumnWidth(_sanitizeColumnWeight(widths[i])),
       };
     }
 
@@ -72,7 +127,9 @@ class CommonTableWidget {
         _config.defaultColumnWidths!.length == columnCount) {
       return {
         for (int i = 0; i < columnCount; i++)
-          i: pw.FlexColumnWidth(_config.defaultColumnWidths![i]),
+          i: pw.FlexColumnWidth(
+            _sanitizeColumnWeight(_config.defaultColumnWidths![i]),
+          ),
       };
     }
 
@@ -80,6 +137,44 @@ class CommonTableWidget {
     return {
       for (int i = 0; i < columnCount; i++) i: const pw.FlexColumnWidth(1),
     };
+  }
+
+  /// 解析并归一化各列占总可用宽度的比例（总和为 1.0）
+  List<double> _resolveNormalizedColumnFractions(
+    int columnCount,
+    List<double>? widths,
+  ) {
+    if (columnCount <= 0) {
+      return const <double>[];
+    }
+
+    final List<double> rawWeights;
+    if (widths != null && widths.length == columnCount) {
+      rawWeights = widths.map(_sanitizeColumnWeight).toList();
+    } else if (_config.defaultColumnWidths != null &&
+        _config.defaultColumnWidths!.length == columnCount) {
+      rawWeights = _config.defaultColumnWidths!
+          .map(_sanitizeColumnWeight)
+          .toList();
+    } else {
+      rawWeights = List<double>.filled(columnCount, 1.0);
+    }
+
+    final double totalWeight = rawWeights.fold<double>(
+      0.0,
+      (double sum, double w) => sum + w,
+    );
+    if (totalWeight <= 0) {
+      return List<double>.filled(columnCount, 1.0 / columnCount);
+    }
+    return rawWeights.map((double w) => w / totalWeight).toList();
+  }
+
+  double _sanitizeColumnWeight(double weight) {
+    if (!weight.isFinite || weight <= 0) {
+      return 1.0;
+    }
+    return weight;
   }
 
   /// 创建表格边框
@@ -90,9 +185,10 @@ class CommonTableWidget {
     );
   }
 
-  /// 构建表头行
+  /// 构建表头行（支持多页跨页重复显示）
   pw.TableRow _buildHeaderRow(List<String> headers, PDFContext context) {
     return pw.TableRow(
+      repeat: _config.repeatHeader,
       decoration: _config.headerBackgroundColor != null
           ? pw.BoxDecoration(color: _config.headerBackgroundColor)
           : null,
@@ -124,6 +220,7 @@ class CommonTableWidget {
   Future<pw.TableRow> _buildDataRowWithFields(
     List<TableField> row,
     int expectedColumns,
+    List<double> columnFractions,
     PDFContext context,
   ) async {
     // 确保行数据长度与列数匹配
@@ -136,9 +233,16 @@ class CommonTableWidget {
     }
 
     // 异步构建单元格
-    final List<pw.Widget> cells = [];
-    for (final field in paddedRow) {
-      final cell = await _buildDataCellWithField(field, context);
+    final List<pw.Widget> cells = <pw.Widget>[];
+    for (int i = 0; i < paddedRow.length; i++) {
+      final double columnFraction = i < columnFractions.length
+          ? columnFractions[i]
+          : (1.0 / expectedColumns);
+      final cell = await _buildDataCellWithField(
+        paddedRow[i],
+        columnFraction,
+        context,
+      );
       cells.add(cell);
     }
 
@@ -164,6 +268,7 @@ class CommonTableWidget {
   /// 构建数据单元格（支持TableField）
   Future<pw.Widget> _buildDataCellWithField(
     TableField field,
+    double columnFraction,
     PDFContext context,
   ) async {
     final content = field.effectiveContent;
@@ -175,7 +280,7 @@ class CommonTableWidget {
     }
 
     final renderContext = CellRenderContext(
-      availableWidth: _calculateColumnWidth(field, context),
+      availableWidth: _calculateColumnWidth(columnFraction, context),
       maxHeight: _getMaxCellHeight(context),
       pdfContext: context,
       config: _config,
@@ -184,10 +289,13 @@ class CommonTableWidget {
     return await renderer.render(content, renderContext);
   }
 
-  /// 计算列宽
-  double _calculateColumnWidth(TableField field, PDFContext context) {
-    final widthPercent = field.getEffectiveWidthPercent();
-    return context.availableWidth * widthPercent;
+  /// 根据归一化后的有效列宽占比计算列宽（避免多列表格被默认 33% 撑破）
+  double _calculateColumnWidth(double columnFraction, PDFContext context) {
+    final double safeAvailableWidth = math.max(1.0, context.availableWidth);
+    final double safeFraction = columnFraction.isFinite && columnFraction > 0
+        ? columnFraction.clamp(0.0, 1.0)
+        : 1.0;
+    return math.max(1.0, safeAvailableWidth * safeFraction);
   }
 
   /// 获取最大单元格高度
@@ -205,14 +313,16 @@ class CommonTableWidget {
     );
     if (!hasExplicitWidths) return null;
 
-    final List<double> widths = [];
-
+    final List<double> widths = <double>[];
     for (final field in firstRow) {
       widths.add(field.getEffectiveWidthPercent());
     }
 
     // 确保总宽度为1.0
-    final totalWidth = widths.fold(0.0, (sum, width) => sum + width);
+    final totalWidth = widths.fold<double>(
+      0.0,
+      (double sum, double width) => sum + width,
+    );
     if (totalWidth > 0) {
       for (int i = 0; i < widths.length; i++) {
         widths[i] = widths[i] / totalWidth;
@@ -222,59 +332,45 @@ class CommonTableWidget {
     return widths;
   }
 
-  /// 对表格数据进行排序（支持TableField）
+  /// 对表格数据进行稳定排序（保留超出 firstRow 长度的全部表头与列索引）
   Map<String, dynamic> _sortTableDataWithFields(
     List<String> headers,
     List<List<TableField>> rows,
   ) {
-    if (rows.isEmpty) {
+    if (rows.isEmpty || headers.isEmpty) {
       return {'headers': headers, 'rows': rows};
     }
 
-    // 从第一行的 TableField 中获取排序信息
     final firstRow = rows.first;
-    final List<TableField> headerFields = [];
+    final List<({int originalIndex, String header, int? sort})> headerEntries =
+        <({int originalIndex, String header, int? sort})>[];
 
-    for (int i = 0; i < headers.length && i < firstRow.length; i++) {
-      final headerName = headers[i];
-      final sort = firstRow[i].sort; // 使用 TableField 的 sort 属性
-      headerFields.add(
-        TableField(label: headerName, value: headerName, sort: sort),
-      );
+    for (int i = 0; i < headers.length; i++) {
+      final int? sort = i < firstRow.length ? firstRow[i].sort : null;
+      headerEntries.add((originalIndex: i, header: headers[i], sort: sort));
     }
 
-    // 按 sort 值升序排列，null值排在最后，相同 sort 值保持原顺序
-    final sortedHeaderFields = List<TableField>.from(headerFields);
-    sortedHeaderFields.sort((a, b) {
-      // null值排在最后
-      if (a.sort == null && b.sort == null) return 0;
-      if (a.sort == null) return 1; // a排在后面
-      if (b.sort == null) return -1; // b排在后面
-
-      // 都不为null时，按升序排列（数值越小越靠前）
-      return a.sort!.compareTo(b.sort!);
+    // 按 sort 值升序排列，null 值排在最后，同值按原列序稳定保留
+    headerEntries.sort((a, b) {
+      if (a.sort == null && b.sort == null) {
+        return a.originalIndex.compareTo(b.originalIndex);
+      }
+      if (a.sort == null) return 1;
+      if (b.sort == null) return -1;
+      final int cmp = a.sort!.compareTo(b.sort!);
+      return cmp != 0 ? cmp : a.originalIndex.compareTo(b.originalIndex);
     });
 
-    // 创建列索引队列映射，兼容重复表头名称而不互相覆盖
-    final Map<String, List<int>> originalIndicesByHeader = {};
-    for (int i = 0; i < headers.length; i++) {
-      originalIndicesByHeader.putIfAbsent(headers[i], () => []).add(i);
-    }
-
-    // 生成新的列顺序
-    final List<int> newColumnOrder = [];
-    final List<String> sortedHeaders = [];
-    for (final headerField in sortedHeaderFields) {
-      final queue = originalIndicesByHeader[headerField.value];
-      if (queue != null && queue.isNotEmpty) {
-        newColumnOrder.add(queue.removeAt(0));
-        sortedHeaders.add(headerField.label);
-      }
-    }
+    final List<int> newColumnOrder = headerEntries
+        .map((entry) => entry.originalIndex)
+        .toList();
+    final List<String> sortedHeaders = headerEntries
+        .map((entry) => entry.header)
+        .toList();
 
     // 重新排列数据行
     final List<List<TableField>> sortedRows = rows.map((row) {
-      final List<TableField> sortedRow = [];
+      final List<TableField> sortedRow = <TableField>[];
       for (final columnIndex in newColumnOrder) {
         if (columnIndex < row.length) {
           sortedRow.add(row[columnIndex]);

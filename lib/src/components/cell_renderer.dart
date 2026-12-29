@@ -1,14 +1,13 @@
-import 'dart:convert';
-import 'dart:typed_data';
-import 'package:pdf/widgets.dart' as pw;
-import 'package:pdf/pdf.dart';
-import 'package:http/http.dart' as http;
 import 'dart:developer' as dev;
+import 'dart:math' as math;
+import 'dart:typed_data';
 
+import 'package:pdf/pdf.dart';
+import 'package:pdf/widgets.dart' as pw;
+import 'package:pdf_export_print/src/configs/common_table_config.dart';
 import 'package:pdf_export_print/src/core/core.dart';
 import 'package:pdf_export_print/src/data/data.dart';
 import 'package:pdf_export_print/src/themes/themes.dart';
-import 'package:pdf_export_print/src/configs/common_table_config.dart';
 
 /// 单元格渲染上下文
 class CellRenderContext {
@@ -68,74 +67,56 @@ class ImageCellRenderer implements CellRenderer {
     CellRenderContext context,
   ) async {
     final imageContent = content as ImageContent;
+    final bool ownsLoader = context.pdfContext.imageLoader == null;
+    final PDFImageLoader loader =
+        context.pdfContext.imageLoader ?? PDFImageLoader();
 
     try {
-      // 加载图片数据
-      final imageData = await _loadImageFromUrl(imageContent.imageUrl);
+      // 复用构建期共享缓存与有界并发加载器获取图片字节
+      final Uint8List? imageData = await loader.load(imageContent.imageUrl);
       if (imageData == null) {
         return _buildPlaceholder(imageContent, context);
       }
 
-      final double effectiveMaxHeight = imageContent.maxHeight ?? context.maxHeight;
-      final pw.Widget renderedImage = _isSvg(imageContent.imageUrl, imageData)
-          ? pw.SvgImage(
-              svg: utf8.decode(imageData, allowMalformed: true),
-              fit: pw.BoxFit.contain,
-            )
-          : pw.Image(
-              pw.MemoryImage(imageData),
-              fit: pw.BoxFit.contain,
-            );
+      final double horizontalPadding =
+          context.config.cellPadding.left + context.config.cellPadding.right;
+      final double verticalPadding =
+          context.config.cellPadding.top + context.config.cellPadding.bottom;
+      final double effectiveMaxWidth = math.max(
+        1.0,
+        context.availableWidth - horizontalPadding,
+      );
+      final double effectiveMaxHeight = imageContent.maxHeight != null
+          ? math.max(1.0, imageContent.maxHeight!)
+          : math.max(1.0, context.maxHeight - verticalPadding);
 
+      final pw.Widget renderedImage = PDFImageLoader.buildImageWidget(
+        imageContent.imageUrl,
+        imageData,
+        fit: pw.BoxFit.contain,
+      );
+
+      // 不在容器外层强设固定 width，避免在较窄多列表格中撑破列宽，
+      // 通过 ConstrainedBox 同时约束最大宽高，使图片在单元格内等比缩放。
       return pw.Container(
         padding: context.config.cellPadding,
-        width: context.availableWidth,
         alignment: context.config.dataAlignment,
         child: pw.ConstrainedBox(
-          constraints: pw.BoxConstraints(maxHeight: effectiveMaxHeight),
+          constraints: pw.BoxConstraints(
+            maxWidth: effectiveMaxWidth,
+            maxHeight: effectiveMaxHeight,
+          ),
           child: renderedImage,
         ),
       );
     } catch (e) {
       dev.log('图片渲染失败: ${imageContent.imageUrl} - $e', level: 900);
       return _buildPlaceholder(imageContent, context);
-    }
-  }
-
-  bool _isSvg(String url, Uint8List bytes) {
-    final String lowerPath = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
-    if (lowerPath.endsWith('.svg')) {
-      return true;
-    }
-    final String head = utf8
-        .decode(bytes.take(128).toList(), allowMalformed: true)
-        .trimLeft()
-        .toLowerCase();
-    return head.startsWith('<svg') || (head.startsWith('<?xml') && head.contains('<svg'));
-  }
-
-  /// 加载图片数据（参考LogoModule实现）
-  Future<Uint8List?> _loadImageFromUrl(String url) async {
-    try {
-      // 验证URL格式
-      if (url.isEmpty) {
-        dev.log('图片URL为空', level: 900);
-        return null;
+    } finally {
+      if (ownsLoader) {
+        loader.dispose();
       }
-
-      final response = await http
-          .get(Uri.parse(url))
-          // 超时时长
-          .timeout(Duration(seconds: 5));
-      if (response.statusCode == 200) {
-        return response.bodyBytes;
-      } else {
-        dev.log('图片加载失败: $url - HTTP ${response.statusCode}', level: 900);
-      }
-    } catch (e) {
-      dev.log('图片加载失败: $url - $e', level: 900);
     }
-    return null;
   }
 
   /// 构建占位符

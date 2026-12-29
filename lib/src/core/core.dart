@@ -22,3 +22,6 @@ export 'pdf_builder.dart';
 
 // PDF上下文
 export 'pdf_context.dart';
+
+// 图片加载器
+export 'pdf_image_loader.dart';
