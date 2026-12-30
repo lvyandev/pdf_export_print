@@ -282,13 +282,15 @@ class PrintPageSetup {
   /// 转换为 `package:pdf` 所需的 [PdfPageFormat]（不会对横向做二次反转）。
   PdfPageFormat toPdfPageFormat() {
     final (double wMm, double hMm) = effectiveSizeMm;
+    final double marginScale =
+        fontScale == PrintFontScale.compact ? 0.85 : 1.0;
     return PdfPageFormat(
       wMm * PdfPageFormat.mm,
       hMm * PdfPageFormat.mm,
-      marginTop: margins.topMm * PdfPageFormat.mm,
-      marginRight: margins.rightMm * PdfPageFormat.mm,
-      marginBottom: margins.bottomMm * PdfPageFormat.mm,
-      marginLeft: margins.leftMm * PdfPageFormat.mm,
+      marginTop: margins.topMm * marginScale * PdfPageFormat.mm,
+      marginRight: margins.rightMm * marginScale * PdfPageFormat.mm,
+      marginBottom: margins.bottomMm * marginScale * PdfPageFormat.mm,
+      marginLeft: margins.leftMm * marginScale * PdfPageFormat.mm,
     );
   }
 

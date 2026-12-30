@@ -1,3 +1,7 @@
+## 1.0.1 - 2026-12-30
+
+- Upgrade dependency to `pdf_export_print ^1.2.0` and expose optional `rebuildPreviewOnChange` parameter on `openPrintPreview` / `openBatchPrintPreview` for flicker-free warm previewer updates.
+
 ## 1.0.0 - 2026-12-29
 
 - Initial release of `pdf_export_print_form` bridging `junny_form ^0.10.0` to `pdf_export_print ^1.0.0`:

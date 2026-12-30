@@ -47,6 +47,7 @@ class PrintPreviewStudio extends StatefulWidget {
     this.debounceDuration = const Duration(milliseconds: 220),
     this.previewMaxTableRows = 50,
     this.previewSampleThreshold = 80,
+    this.rebuildPreviewOnChange = true,
     this.title,
     this.showConfigPanel = true,
   });
@@ -77,6 +78,10 @@ class PrintPreviewStudio extends StatefulWidget {
 
   /// 触发抽样预览保护的明细总行数阈值（默认 80 行）。
   final int previewSampleThreshold;
+
+  /// 配置变更时是否通过变更子树 Key 强制重建自定义 [previewBuilder]。
+  /// 默认 `true` 保持向后兼容；若宿主预览器支持热更新字节（如 `JunnyFileViewer`），设为 `false` 可复用同一 iframe 零闪烁刷新。
+  final bool rebuildPreviewOnChange;
 
   final String? title;
   final bool showConfigPanel;
@@ -352,7 +357,8 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     return LayoutBuilder(
       builder: (BuildContext context, BoxConstraints constraints) {
         final bool isWide = constraints.maxWidth >= 600;
-        final double configWidth = constraints.maxWidth >= 900 ? 330 : 280;
+        final bool showActionLabels = constraints.maxWidth >= 760;
+        final double configWidth = constraints.maxWidth >= 900 ? 336 : 292;
 
         return Scaffold(
           backgroundColor: canvasBg,
@@ -367,25 +373,55 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
             ),
             actions: <Widget>[
               if (isWide && widget.showConfigPanel)
-                IconButton(
-                  tooltip: l10n.configTitle,
-                  icon: Icon(
-                    _configDrawerOpenWide
-                        ? Icons.view_sidebar
-                        : Icons.tune,
-                  ),
-                  onPressed: () => setState(
-                    () => _configDrawerOpenWide = !_configDrawerOpenWide,
-                  ),
-                ),
+                showActionLabels
+                    ? TextButton.icon(
+                        icon: Icon(
+                          _configDrawerOpenWide
+                              ? Icons.view_sidebar_outlined
+                              : Icons.tune,
+                          size: 18,
+                        ),
+                        label: Text(
+                          _configDrawerOpenWide
+                              ? l10n.collapseConfig
+                              : l10n.expandConfig,
+                        ),
+                        onPressed: () => setState(
+                          () => _configDrawerOpenWide = !_configDrawerOpenWide,
+                        ),
+                      )
+                    : IconButton(
+                        tooltip: l10n.configTitle,
+                        icon: Icon(
+                          _configDrawerOpenWide
+                              ? Icons.view_sidebar
+                              : Icons.tune,
+                        ),
+                        onPressed: () => setState(
+                          () => _configDrawerOpenWide = !_configDrawerOpenWide,
+                        ),
+                      ),
               if (isWide) ...<Widget>[
-                IconButton(
-                  tooltip: l10n.actionShare,
-                  icon: const Icon(Icons.ios_share),
-                  onPressed: _actionBusy ? null : _handleShare,
-                ),
+                if (showActionLabels)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                    child: Tooltip(
+                      message: l10n.actionShare,
+                      child: OutlinedButton.icon(
+                        onPressed: _actionBusy ? null : _handleShare,
+                        icon: const Icon(Icons.download_outlined, size: 17),
+                        label: Text(l10n.actionExportPdf),
+                      ),
+                    ),
+                  )
+                else
+                  IconButton(
+                    tooltip: l10n.actionShare,
+                    icon: const Icon(Icons.ios_share),
+                    onPressed: _actionBusy ? null : _handleShare,
+                  ),
                 Padding(
-                  padding: const EdgeInsets.only(right: 8),
+                  padding: const EdgeInsets.only(right: 10),
                   child: FilledButton.icon(
                     onPressed: _actionBusy ? null : _handlePrint,
                     icon: const Icon(Icons.print, size: 18),
@@ -471,16 +507,20 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     final bool showWideHint =
         maxCols > 12 &&
         currentSetup.orientation == PrintOrientation.portrait &&
-        !_preset.hideEmptyColumns;
+        !_preset.hideEmptyColumns &&
+        _preset.tableOverflowMode == PrintTableOverflowMode.autoFit;
 
     final PrintDocument previewDoc = _resolvePreviewDocument(effectiveDoc);
     final PrintPdfPreviewBuilder? custom = widget.previewBuilder;
     final Widget corePreview;
     if (custom != null) {
+      final Key previewKey = widget.rebuildPreviewOnChange
+          ? ValueKey<String>(
+              'preview_${previewDoc.id}_${_previewRevision}_$_previewAllRows',
+            )
+          : ValueKey<String>('preview_host_${previewDoc.id}');
       corePreview = KeyedSubtree(
-        key: ValueKey<String>(
-          'preview_${previewDoc.id}_${_previewRevision}_$_previewAllRows',
-        ),
+        key: previewKey,
         child: custom(
           context,
           _buildPreviewPdf,
@@ -761,6 +801,7 @@ Future<void> showPrintPreviewStudio(
   PdfImageLoader? imageLoader,
   PrintStudioLocalizations? localizations,
   PrintPdfPreviewBuilder? previewBuilder,
+  bool rebuildPreviewOnChange = true,
   String? title,
   bool showConfigPanel = true,
 }) {
@@ -776,6 +817,7 @@ Future<void> showPrintPreviewStudio(
         imageLoader: imageLoader,
         localizations: localizations,
         previewBuilder: previewBuilder,
+        rebuildPreviewOnChange: rebuildPreviewOnChange,
         title: title,
         showConfigPanel: showConfigPanel,
       ),
@@ -796,6 +838,7 @@ Future<void> showBatchPrintPreviewStudio(
   PdfImageLoader? imageLoader,
   PrintStudioLocalizations? localizations,
   PrintPdfPreviewBuilder? previewBuilder,
+  bool rebuildPreviewOnChange = true,
   String? title,
   bool showConfigPanel = true,
 }) {
@@ -814,6 +857,7 @@ Future<void> showBatchPrintPreviewStudio(
         imageLoader: imageLoader,
         localizations: localizations,
         previewBuilder: previewBuilder,
+        rebuildPreviewOnChange: rebuildPreviewOnChange,
         title: title,
         showConfigPanel: showConfigPanel,
       ),

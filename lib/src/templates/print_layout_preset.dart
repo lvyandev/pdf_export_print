@@ -1,4 +1,6 @@
+import '../formatters/print_formatters.dart';
 import '../ir/print_block.dart';
+import '../ir/print_cell.dart';
 import '../ir/print_document.dart';
 import '../ir/print_page_chrome.dart';
 import '../ir/print_page_setup.dart';
@@ -182,7 +184,10 @@ class PrintLayoutPreset {
     this.pageSetup,
     this.borderRegions,
     this.showPageNumbers,
+    this.hideEmptyFields = false,
     this.hideEmptyColumns = false,
+    this.autoTableSummary = false,
+    this.showHeaderBarcode,
     this.mainGridColumns,
     this.tableOverflowMode = PrintTableOverflowMode.autoFit,
     this.watermark,
@@ -195,7 +200,17 @@ class PrintLayoutPreset {
   final PrintPageSetup? pageSetup;
   final PrintBorderRegions? borderRegions;
   final bool? showPageNumbers;
+
+  /// 是否隐藏主表网格中值为空的纯文本/数值字段（消除连续空白行）。
+  final bool hideEmptyFields;
+
   final bool hideEmptyColumns;
+
+  /// 是否对明细子表的可累加数值列（数量/金额/税额/支付金额等）自动开启底部定点 `BigInt` 合计行。
+  final bool autoTableSummary;
+
+  /// 可选覆盖抬头右上角二维码/条码的显隐（`null` 保持文档原设置）。
+  final bool? showHeaderBarcode;
 
   /// 主表动态列数覆盖（支持 `1` / `2` / `3` 列；`1` 列时所有字段整行合并单元格）。
   final int? mainGridColumns;
@@ -374,6 +389,14 @@ class PrintLayoutPreset {
       final bool effectiveVisible = bp?.visible ?? block.visible;
 
       switch (block) {
+        case PrintHeaderBlock():
+          transformed.add(
+            block.copyWith(
+              visible: effectiveVisible,
+              clearBarcode: showHeaderBarcode == false,
+            ),
+          );
+
         case PrintGridBlock():
           final bool showBorder =
               bp?.showBorder ?? borderRegions?.main ?? block.showBorder;
@@ -383,9 +406,14 @@ class PrintLayoutPreset {
             (PrintGridItem item) => item.key,
             bp?.fieldOrder,
           ).map((PrintGridItem item) {
-            final bool userVisible = bp == null
+            bool userVisible = bp == null
                 ? item.visible
                 : !bp.hiddenFields.contains(item.key);
+            if (userVisible &&
+                hideEmptyFields &&
+                _isCellEmpty(item.value)) {
+              userVisible = false;
+            }
             final int? explicitFieldSpan = bp?.fieldSpans[item.key];
             final int resolvedSpan;
             if (explicitFieldSpan != null) {
@@ -431,8 +459,8 @@ class PrintLayoutPreset {
             for (final PrintTableColumn col in reordered) {
               if (!col.effectiveVisible) continue;
               final bool hasData = block.rows.any((PrintTableRow r) {
-                final String txt = r.cells[col.key]?.plainText.trim() ?? '';
-                return txt.isNotEmpty;
+                final PrintCellValue? cell = r.cells[col.key];
+                return cell != null && !_isCellEmpty(cell);
               });
               if (hasData) {
                 nonEmptyKeys.add(col.key);
@@ -450,11 +478,35 @@ class PrintLayoutPreset {
           } else {
             finalColumns = reordered;
           }
+          List<PrintTableColumn> summaryColumns = finalColumns;
+          bool effectiveShowSummary = block.showSummaryRow;
+          if (autoTableSummary && block.rows.isNotEmpty) {
+            summaryColumns = finalColumns.map((PrintTableColumn col) {
+              if (col.enableSummary || !col.effectiveVisible) return col;
+              if (!PrintFormatters.isAdditiveFinancialColumnTitle(col.title)) {
+                return col;
+              }
+              final bool hasNumeric = block.rows.any((PrintTableRow r) {
+                final String txt = r.cells[col.key]?.plainText.trim() ?? '';
+                return PrintFormatters.tryParseNum(
+                      txt.replaceAll(RegExp(r'^[¥￥$€£]+'), ''),
+                    ) !=
+                    null;
+              });
+              return hasNumeric ? col.copyWith(enableSummary: true) : col;
+            }).toList();
+            if (summaryColumns.any(
+              (PrintTableColumn c) => c.effectiveVisible && c.enableSummary,
+            )) {
+              effectiveShowSummary = true;
+            }
+          }
           transformed.add(
             block.copyWith(
               visible: effectiveVisible,
               showBorder: showBorder,
-              columns: finalColumns,
+              columns: summaryColumns,
+              showSummaryRow: effectiveShowSummary,
               overflowMode: tableOverflowMode,
             ),
           );
@@ -530,6 +582,24 @@ class PrintLayoutPreset {
     );
   }
 
+  static bool _isCellEmpty(PrintCellValue cell) {
+    switch (cell) {
+      case PrintImageCell():
+        return cell.images.isEmpty;
+      case PrintSignatureCell():
+        return (cell.image == null || !cell.image!.hasSource) &&
+            (cell.signerName == null || cell.signerName!.trim().isEmpty);
+      case PrintBarcodeCell():
+        return cell.spec.data.trim().isEmpty;
+      case PrintAttachmentListCell():
+        return cell.items.isEmpty;
+      case PrintTextCell():
+      case PrintNumberCell():
+      case PrintRichSpanCell():
+        return cell.plainText.trim().isEmpty;
+    }
+  }
+
   static List<T> _reorderByKey<T>(
     List<T> items,
     String Function(T item) keyOf,
@@ -561,7 +631,10 @@ class PrintLayoutPreset {
     PrintPageSetup? pageSetup,
     PrintBorderRegions? borderRegions,
     bool? showPageNumbers,
+    bool? hideEmptyFields,
     bool? hideEmptyColumns,
+    bool? autoTableSummary,
+    bool? showHeaderBarcode,
     int? mainGridColumns,
     PrintTableOverflowMode? tableOverflowMode,
     PrintWatermarkConfig? watermark,
@@ -574,7 +647,10 @@ class PrintLayoutPreset {
       pageSetup: pageSetup ?? this.pageSetup,
       borderRegions: borderRegions ?? this.borderRegions,
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
+      hideEmptyFields: hideEmptyFields ?? this.hideEmptyFields,
       hideEmptyColumns: hideEmptyColumns ?? this.hideEmptyColumns,
+      autoTableSummary: autoTableSummary ?? this.autoTableSummary,
+      showHeaderBarcode: showHeaderBarcode ?? this.showHeaderBarcode,
       mainGridColumns: mainGridColumns ?? this.mainGridColumns,
       tableOverflowMode: tableOverflowMode ?? this.tableOverflowMode,
       watermark: watermark ?? this.watermark,
@@ -589,7 +665,10 @@ class PrintLayoutPreset {
     if (pageSetup != null) 'pageSetup': pageSetup!.toJson(),
     if (borderRegions != null) 'borderRegions': borderRegions!.toJson(),
     if (showPageNumbers != null) 'showPageNumbers': showPageNumbers,
+    if (hideEmptyFields) 'hideEmptyFields': hideEmptyFields,
     if (hideEmptyColumns) 'hideEmptyColumns': hideEmptyColumns,
+    if (autoTableSummary) 'autoTableSummary': autoTableSummary,
+    if (showHeaderBarcode != null) 'showHeaderBarcode': showHeaderBarcode,
     if (mainGridColumns != null) 'mainGridColumns': mainGridColumns,
     if (tableOverflowMode != PrintTableOverflowMode.autoFit)
       'tableOverflowMode': tableOverflowMode.name,
@@ -630,7 +709,10 @@ class PrintLayoutPreset {
             )
           : null,
       showPageNumbers: json['showPageNumbers'] as bool?,
+      hideEmptyFields: json['hideEmptyFields'] as bool? ?? false,
       hideEmptyColumns: json['hideEmptyColumns'] as bool? ?? false,
+      autoTableSummary: json['autoTableSummary'] as bool? ?? false,
+      showHeaderBarcode: json['showHeaderBarcode'] as bool?,
       mainGridColumns: (json['mainGridColumns'] as num?)?.toInt().clamp(1, 3),
       tableOverflowMode: PrintTableOverflowMode.values.firstWhere(
         (PrintTableOverflowMode m) => m.name == json['tableOverflowMode'],

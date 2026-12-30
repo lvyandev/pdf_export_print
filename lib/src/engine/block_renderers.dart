@@ -8,6 +8,7 @@ import '../formatters/print_formatters.dart';
 import '../ir/print_block.dart';
 import '../ir/print_cell.dart';
 import '../ir/print_page_chrome.dart';
+import '../ir/print_page_setup.dart';
 import '../theme/print_theme.dart';
 import 'pdf_image_loader.dart';
 import 'render_context.dart';
@@ -40,6 +41,14 @@ class PrintBlockRenderers {
     PrintRenderContext ctx, {
     bool allowPageSplit = true,
   }) {
+    final int? sharedTwoColLabelCols = _resolveSharedTwoColLabelCols(
+      blocks,
+      ctx,
+    );
+    final double spacing = ctx.pageSetup.fontScale == PrintFontScale.compact
+        ? ctx.theme.blockSpacing * 0.75
+        : ctx.theme.blockSpacing;
+
     final List<pw.Widget> widgets = <pw.Widget>[];
     for (int i = 0; i < blocks.length; i++) {
       final PrintBlock block = blocks[i];
@@ -49,23 +58,65 @@ class PrintBlockRenderers {
         block,
         ctx,
         allowPageSplit: allowPageSplit,
+        sharedTwoColLabelCols: sharedTwoColLabelCols,
       );
       if (rendered.isEmpty) continue;
 
       if (widgets.isNotEmpty &&
           block is! PrintPageBreakBlock &&
           block is! PrintDividerBlock) {
-        widgets.add(pw.SizedBox(height: ctx.theme.blockSpacing));
+        widgets.add(pw.SizedBox(height: spacing));
       }
       widgets.addAll(rendered);
     }
     return widgets;
   }
 
+  /// 计算整份文档 2 列主表区块共享的基准标签列宽（4/24 或 5/24），
+  /// 既消除 8-9 字长标签（如「截止当期累计已执行」）的末字折行，又让跨分组竖线上下像素级对齐。
+  static int? _resolveSharedTwoColLabelCols(
+    List<PrintBlock> blocks,
+    PrintRenderContext ctx,
+  ) {
+    final double contentW = ctx.pageSetup.toPdfPageFormat().availableWidth;
+    final double fontSize = ctx.scaledFont(ctx.theme.baseFontSize);
+    final double fourColPt =
+        contentW * (4.0 / 24.0) - ctx.theme.cellPaddingHorizontal * 2;
+    bool hasTwoColBlock = false;
+    bool needsFiveCols = false;
+
+    for (final PrintBlock b in blocks) {
+      if (!b.visible || b is! PrintGridBlock) continue;
+      final List<PrintGridItem> visible =
+          b.items.where((PrintGridItem e) => e.effectiveVisible).toList();
+      if (visible.isEmpty) continue;
+      final List<int> nonFull = visible
+          .where((PrintGridItem e) => e.span < b.columns)
+          .map((PrintGridItem e) => e.span.clamp(1, b.columns))
+          .toList();
+      if (nonFull.isEmpty) continue;
+      final int minSlot = nonFull.reduce(math.min);
+      if (minSlot == 12 && b.columns == 24) {
+        hasTwoColBlock = true;
+        for (final PrintGridItem item in visible) {
+          final double labelPt =
+              PrintFormatters.estimateTextWidthPt(item.label.trim(), fontSize);
+          if (labelPt > fourColPt * 0.96 && labelPt <= fourColPt * 1.42) {
+            needsFiveCols = true;
+            break;
+          }
+        }
+      }
+    }
+    if (!hasTwoColBlock) return null;
+    return needsFiveCols ? 5 : 4;
+  }
+
   static List<pw.Widget> _renderSingleBlock(
     PrintBlock block,
     PrintRenderContext ctx, {
     required bool allowPageSplit,
+    int? sharedTwoColLabelCols,
   }) {
     switch (block) {
       case PrintHeaderBlock():
@@ -73,7 +124,12 @@ class PrintBlockRenderers {
       case PrintSectionBlock():
         return <pw.Widget>[_renderSection(block, ctx)];
       case PrintGridBlock():
-        return _renderGrid(block, ctx, allowPageSplit: allowPageSplit);
+        return _renderGrid(
+          block,
+          ctx,
+          allowPageSplit: allowPageSplit,
+          sharedTwoColLabelCols: sharedTwoColLabelCols,
+        );
       case PrintTableBlock():
         return _renderTable(block, ctx, allowPageSplit: allowPageSplit);
       case PrintApprovalBlock():
@@ -291,6 +347,7 @@ class PrintBlockRenderers {
     PrintGridBlock block,
     PrintRenderContext ctx, {
     required bool allowPageSplit,
+    int? sharedTwoColLabelCols,
   }) {
     final List<PrintGridItem> visibleItems =
         block.items.where((PrintGridItem e) => e.effectiveVisible).toList();
@@ -299,8 +356,10 @@ class PrintBlockRenderers {
     final int totalGridCols = block.columns.clamp(1, 24);
     final List<PrintSpanGridRow> gridRows = <PrintSpanGridRow>[];
     final String? labelBgHex = _pdfColorToHex(ctx.theme.labelBgColor);
+    final bool borderlessStyle =
+        ctx.theme.labelBgColor == null && !ctx.theme.gridVerticalLines;
 
-    // 推导本区块基准标签列宽（1 列=6/24、2 列=4/24、3 列=3/24），
+    // 推导本区块基准标签列宽（1 列=6/24、2 列=4~5/24、3 列=3/24），
     // 确保整行合并项（span==24）与上下多列行的标签竖线像素级对齐。
     final List<int> nonFullSpans = visibleItems
         .where((PrintGridItem e) => e.span < totalGridCols)
@@ -311,13 +370,19 @@ class PrintBlockRenderers {
       alignedLabelCols = math.max(2, (totalGridCols * 0.25).round());
     } else {
       final int minSlot = nonFullSpans.reduce(math.min);
-      alignedLabelCols = math.max(
-        2,
-        math.min(
-          minSlot - 1,
-          (minSlot * block.labelWidthRatio.clamp(0.15, 0.65)).round(),
-        ),
-      );
+      if (minSlot == 12 &&
+          totalGridCols == 24 &&
+          sharedTwoColLabelCols != null) {
+        alignedLabelCols = sharedTwoColLabelCols;
+      } else {
+        alignedLabelCols = math.max(
+          2,
+          math.min(
+            minSlot - 1,
+            (minSlot * block.labelWidthRatio.clamp(0.15, 0.65)).round(),
+          ),
+        );
+      }
     }
 
     // 将 24 栅格项按行装填，每项拆成 label 格 + value 格（使用 24 单位精确宽度）
@@ -342,6 +407,8 @@ class PrintBlockRenderers {
               alignment: last.alignment,
               verticalAlignment: last.verticalAlignment,
               paddingHorizontal: last.paddingHorizontal,
+              paddingLeft: last.paddingLeft,
+              paddingRight: last.paddingRight,
               paddingVertical: last.paddingVertical,
               isHeader: last.isHeader,
               nestedBlocks: last.nestedBlocks,
@@ -368,8 +435,21 @@ class PrintBlockRenderers {
         flushRow();
       }
 
+      final bool isFirstInRow = usedSpan == 0;
       final double ratio =
           (item.labelWidthRatio ?? block.labelWidthRatio).clamp(0.15, 0.65);
+
+      // 清理纯日期字段末尾冗余的 `00:00:00`
+      final PrintCellValue normalizedValue = item.value is PrintTextCell
+          ? PrintTextCell(
+              PrintFormatters.cleanDateDisplay(
+                (item.value as PrintTextCell).text,
+              ),
+              alignment: (item.value as PrintTextCell).alignment,
+              bold: (item.value as PrintTextCell).bold,
+              colorHex: (item.value as PrintTextCell).colorHex,
+            )
+          : item.value;
 
       if (itemSpan >= 3 && item.label.isNotEmpty) {
         final int labelCols;
@@ -380,6 +460,10 @@ class PrintBlockRenderers {
           );
         } else if (itemSpan >= totalGridCols) {
           labelCols = math.min(itemSpan - 1, alignedLabelCols);
+        } else if (itemSpan == 12 &&
+            totalGridCols == 24 &&
+            sharedTwoColLabelCols != null) {
+          labelCols = sharedTwoColLabelCols;
         } else {
           labelCols = math.max(
             1,
@@ -388,11 +472,19 @@ class PrintBlockRenderers {
         }
         final int valueCols = itemSpan - labelCols;
 
+        String labelText = item.label.trim();
+        if (borderlessStyle &&
+            labelText.isNotEmpty &&
+            !labelText.endsWith('：') &&
+            !labelText.endsWith(':')) {
+          labelText = '$labelText：';
+        }
+
         currentRowCells.add(
           PrintSpanGridCell(
             value: PrintTextCell(
-              item.label,
-              bold: item.labelBold,
+              labelText,
+              bold: borderlessStyle ? false : item.labelBold,
               alignment: PrintTextAlignment.left,
             ),
             colSpan: labelCols,
@@ -403,22 +495,26 @@ class PrintBlockRenderers {
                 : null,
             hasBorder: block.showBorder,
             alignment: PrintTextAlignment.left,
+            paddingLeft: borderlessStyle ? (isFirstInRow ? 2.0 : 10.0) : null,
+            paddingRight: borderlessStyle ? 4.0 : null,
           ),
         );
         currentRowCells.add(
           PrintSpanGridCell(
-            value: item.value,
+            value: normalizedValue,
             colSpan: valueCols,
             rowSpan: item.rowSpan,
             hasBorder: block.showBorder,
             alignment: item.alignment ?? PrintTextAlignment.left,
+            paddingLeft: borderlessStyle ? 2.0 : null,
+            paddingRight: borderlessStyle ? 10.0 : null,
           ),
         );
       } else {
         final String combined =
             item.label.isEmpty
-                ? item.value.plainText
-                : '${item.label}：${item.value.plainText}';
+                ? normalizedValue.plainText
+                : '${item.label}：${normalizedValue.plainText}';
         currentRowCells.add(
           PrintSpanGridCell(
             value: PrintTextCell(combined, alignment: item.alignment),
@@ -645,12 +741,16 @@ class PrintBlockRenderers {
       0.0,
       (double acc, double w) => acc + w,
     );
-    final double minIndexPt = math.min(
-      30.0,
-      math.max(18.0, effectiveTableFont * 3.1),
+    final double effectivePadH = compactPadH ?? ctx.theme.cellPaddingHorizontal;
+    final double indexPadH = math.min(effectivePadH, 2.5);
+    final double scaledHeaderFont = ctx.scaledFont(effectiveTableFont);
+    // 确保「序号」表头与 3 位序号在纵向/横向宽表中始终单行不竖折
+    final double minIndexPt = math.max(
+      26.0,
+      scaledHeaderFont * 2.5 + indexPadH * 2 + 6.0,
     );
     final double minIndexRatio =
-        (minIndexPt / math.max(120.0, contentWidth)).clamp(0.035, 0.14);
+        (minIndexPt / math.max(120.0, contentWidth)).clamp(0.038, 0.16);
     final double safeIndexFlex = math.max(
       block.indexColumnWidthFlex,
       (dataFlexSum * minIndexRatio) / (1.0 - minIndexRatio),
@@ -660,6 +760,27 @@ class PrintBlockRenderers {
       if (block.showIndexColumn) safeIndexFlex,
       ...smartDataWeights,
     ];
+    final double totalWeight = weights.fold<double>(
+      0.0,
+      (double acc, double w) => acc + w,
+    );
+
+    // 推导每列的实际对齐方式（纯数值/金额/百分比列自动右对齐，纯日期列自动居中）
+    final List<PrintTextAlignment> effectiveAlignments = visibleCols
+        .map((PrintTableColumn col) => _inferTableColumnAlignment(col, block.rows))
+        .toList();
+
+    String formatHeaderForCol(PrintTableColumn col, int visibleColIndex) {
+      final int weightIdx = visibleColIndex + (block.showIndexColumn ? 1 : 0);
+      final double colTotalPt =
+          contentWidth * (weights[weightIdx] / (totalWeight > 0 ? totalWeight : 1.0));
+      final double innerPt = math.max(14.0, colTotalPt - effectivePadH * 2);
+      return PrintFormatters.smartWrapHeader(
+        col.title,
+        availablePt: innerPt,
+        fontSize: scaledHeaderFont,
+      );
+    }
 
     final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
     final int maxKeepTableRows = availH < 460 ? 3 : 5;
@@ -806,12 +927,12 @@ class PrintBlockRenderers {
                 backgroundColorHex: headerBgHex,
                 alignment: PrintTextAlignment.center,
                 hasBorder: block.showBorder,
-                paddingHorizontal: compactPadH,
+                paddingHorizontal: indexPadH,
               ),
-            for (final PrintTableColumn col in visibleCols)
+            for (int ci = 0; ci < visibleCols.length; ci++)
               PrintSpanGridCell(
                 value: PrintTextCell(
-                  col.title,
+                  formatHeaderForCol(visibleCols[ci], ci),
                   bold: true,
                   alignment: PrintTextAlignment.center,
                 ),
@@ -861,16 +982,26 @@ class PrintBlockRenderers {
                   backgroundColorHex: rowBg,
                   alignment: PrintTextAlignment.center,
                   hasBorder: block.showBorder,
-                  paddingHorizontal: compactPadH,
+                  paddingHorizontal: indexPadH,
                 ),
-              for (final PrintTableColumn col in visibleCols)
-                PrintSpanGridCell(
-                  value: row.cells[col.key] ?? const PrintTextCell(''),
-                  backgroundColorHex: rowBg,
-                  alignment: col.alignment,
-                  hasBorder: block.showBorder,
-                  paddingHorizontal: compactPadH,
-                ),
+              for (int ci = 0; ci < visibleCols.length; ci++)
+                (() {
+                  final PrintTableColumn col = visibleCols[ci];
+                  final PrintTextAlignment colAlign = effectiveAlignments[ci];
+                  final PrintCellValue rawCell =
+                      row.cells[col.key] ?? const PrintTextCell('');
+                  final PrintCellValue displayCell = _normalizeTableCell(
+                    rawCell,
+                    colAlign,
+                  );
+                  return PrintSpanGridCell(
+                    value: displayCell,
+                    backgroundColorHex: rowBg,
+                    alignment: colAlign,
+                    hasBorder: block.showBorder,
+                    paddingHorizontal: compactPadH,
+                  );
+                })(),
             ],
           ),
         );
@@ -892,12 +1023,13 @@ class PrintBlockRenderers {
             backgroundColorHex: summaryBgHex,
             alignment: PrintTextAlignment.center,
             hasBorder: block.showBorder,
-            paddingHorizontal: compactPadH,
+            paddingHorizontal: indexPadH,
           ),
         );
       }
       for (int c = 0; c < visibleCols.length; c++) {
         final PrintTableColumn col = visibleCols[c];
+        final PrintTextAlignment colAlign = effectiveAlignments[c];
         String text = '';
         if (!block.showIndexColumn && c == 0 && !col.enableSummary) {
           text = block.summaryRowTitle;
@@ -906,9 +1038,9 @@ class PrintBlockRenderers {
         }
         summaryCells.add(
           PrintSpanGridCell(
-            value: PrintTextCell(text, bold: true, alignment: col.alignment),
+            value: PrintTextCell(text, bold: true, alignment: colAlign),
             backgroundColorHex: summaryBgHex,
-            alignment: col.alignment,
+            alignment: colAlign,
             hasBorder: block.showBorder,
             paddingHorizontal: compactPadH,
           ),
@@ -977,6 +1109,57 @@ class PrintBlockRenderers {
     return out;
   }
 
+  static PrintTextAlignment _inferTableColumnAlignment(
+    PrintTableColumn col,
+    List<PrintTableRow> rows,
+  ) {
+    if (col.alignment != PrintTextAlignment.left) {
+      return col.alignment;
+    }
+    if (rows.isEmpty) {
+      return col.alignment;
+    }
+    final int sampleCount = math.min(rows.length, 30);
+    int nonEmpty = 0;
+    bool allNumeric = true;
+    bool allDate = true;
+    for (int i = 0; i < sampleCount; i++) {
+      final String txt = rows[i].cells[col.key]?.plainText.trim() ?? '';
+      if (txt.isEmpty) continue;
+      nonEmpty++;
+      if (!PrintFormatters.isNumericDisplayText(txt)) {
+        allNumeric = false;
+      }
+      if (!PrintFormatters.isDateDisplayText(txt)) {
+        allDate = false;
+      }
+    }
+    if (nonEmpty == 0) return col.alignment;
+    if (allDate) return PrintTextAlignment.center;
+    if (allNumeric && !PrintFormatters.isIdentifierColumnTitle(col.title)) {
+      return PrintTextAlignment.right;
+    }
+    return col.alignment;
+  }
+
+  static PrintCellValue _normalizeTableCell(
+    PrintCellValue cell,
+    PrintTextAlignment effectiveAlign,
+  ) {
+    if (cell is PrintTextCell) {
+      final String cleaned = PrintFormatters.cleanDateDisplay(cell.text);
+      if (cleaned != cell.text || cell.alignment == null) {
+        return PrintTextCell(
+          cleaned,
+          alignment: cell.alignment ?? effectiveAlign,
+          bold: cell.bold,
+          colorHex: cell.colorHex,
+        );
+      }
+    }
+    return cell;
+  }
+
   static PrintTableHeaderGroup? _findHeaderGroup(
     String colKey,
     List<PrintTableHeaderGroup> groups,
@@ -1041,10 +1224,20 @@ class PrintBlockRenderers {
         resultScaled = BigInt.zero;
     }
 
+    final BigInt unitFactor = _pow10(internalScale);
+    final bool allWholeIntegers =
+        scaledValues.every((BigInt v) => v % unitFactor == BigInt.zero);
+    final int effectivePrecision =
+        (col.summaryPrecision == 2 &&
+                allWholeIntegers &&
+                PrintFormatters.isQuantityColumnTitle(col.title))
+            ? 0
+            : col.summaryPrecision.clamp(0, 6);
+
     final String decimalStr = _formatScaledBigInt(
       resultScaled,
       internalScale: internalScale,
-      precision: col.summaryPrecision.clamp(0, 6),
+      precision: effectivePrecision,
       useThousands: col.useThousandsInSummary,
     );
     return '${col.summaryPrefix ?? ''}$decimalStr${col.summarySuffix ?? ''}';

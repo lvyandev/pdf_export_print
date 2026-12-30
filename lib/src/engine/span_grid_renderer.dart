@@ -5,6 +5,7 @@ import 'package:pdf/widgets.dart' as pw;
 
 import '../ir/print_block.dart';
 import '../ir/print_page_chrome.dart';
+import '../ir/print_page_setup.dart';
 import '../theme/print_theme.dart';
 import 'render_context.dart';
 
@@ -230,8 +231,13 @@ class SpanGridRenderer {
         final PrintSpanGridCell cell = p.cell;
         final double padH =
             cell.paddingHorizontal ?? renderContext.theme.cellPaddingHorizontal;
+        final double padL = cell.paddingLeft ?? padH;
+        final double padR = cell.paddingRight ?? padH;
         final double padV =
-            cell.paddingVertical ?? renderContext.theme.cellPaddingVertical;
+            cell.paddingVertical ??
+            (renderContext.pageSetup.fontScale == PrintFontScale.compact
+                ? renderContext.theme.cellPaddingVertical * 0.85
+                : renderContext.theme.cellPaddingVertical);
 
         pw.Widget content;
         if (cell.nestedBlocks != null && cell.nestedBlocks!.isNotEmpty) {
@@ -270,7 +276,7 @@ class SpanGridRenderer {
                     : PrintTextAlignment.left),
             cell.verticalAlignment,
           ),
-          padding: pw.EdgeInsets.symmetric(horizontal: padH, vertical: padV),
+          padding: pw.EdgeInsets.fromLTRB(padL, padV, padR, padV),
           child: content,
         );
 
@@ -290,6 +296,10 @@ class SpanGridRenderer {
         );
       }
 
+      final bool wrapRoundedFrame =
+          block.roundedOuterBorder &&
+          block.showBorder &&
+          !block.collapseOuterBorder;
       final pw.Widget bandWidget = _SpanGridBandWidget(
         columnWeights: weights,
         rowCount: band.rowCount,
@@ -298,7 +308,7 @@ class SpanGridRenderer {
         defaultBorderColor: borderColor,
         borderWidth: borderWidth,
         showBorder: block.showBorder,
-        collapseOuterBorder: block.collapseOuterBorder,
+        collapseOuterBorder: block.collapseOuterBorder || wrapRoundedFrame,
         isFirstBand: isFirstBand,
         isLastBand: isLastBand,
         drawVerticalLines: drawVerticalLines,
@@ -309,12 +319,27 @@ class SpanGridRenderer {
       bandWidgets.add((band: band, widget: bandWidget));
     }
 
+    final bool wrapRoundedFrame =
+        block.roundedOuterBorder &&
+        block.showBorder &&
+        !block.collapseOuterBorder;
+
     if (!allowPageSplit) {
-      return pw.Column(
+      final pw.Widget col = pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.stretch,
         mainAxisSize: pw.MainAxisSize.min,
         children: bandWidgets.map((e) => e.widget).toList(),
       );
+      if (wrapRoundedFrame) {
+        return pw.Container(
+          decoration: pw.BoxDecoration(
+            border: pw.Border.all(color: borderColor, width: borderWidth),
+            borderRadius: const pw.BorderRadius.all(pw.Radius.circular(4)),
+          ),
+          child: col,
+        );
+      }
+      return col;
     }
 
     // 使用单列 pw.Table 承载各原子带：天然支持 MultiPage 自动分页与跨页重复表头（repeat: true）！
@@ -330,7 +355,7 @@ class SpanGridRenderer {
       }).toList(),
     );
 
-    if (block.roundedOuterBorder && block.showBorder && !block.collapseOuterBorder) {
+    if (wrapRoundedFrame) {
       return pw.Container(
         decoration: pw.BoxDecoration(
           border: pw.Border.all(color: borderColor, width: borderWidth),

@@ -37,6 +37,11 @@ class PrintStudioLocalizations {
 
   String get studioTitle => _t('studioTitle', '打印预览与排版', 'Print Studio');
   String get configTitle => _t('configTitle', '排版配置', 'Layout Settings');
+  String get tabLayout => _t('tabLayout', '排版设置', 'Layout');
+  String get tabBlocks => _t('tabBlocks', '区块与字段', 'Blocks & Fields');
+  String get collapseConfig => _t('collapseConfig', '收起配置', 'Hide Panel');
+  String get expandConfig => _t('expandConfig', '展开配置', 'Show Panel');
+  String get actionExportPdf => _t('actionExportPdf', '导出 PDF', 'Export PDF');
   String get themeSection => _t('themeSection', '单据主题', 'Document Theme');
   String get themeErpGrid => _t('themeErpGrid', 'ERP 网格', 'ERP Grid');
   String get themeCleanDetail => _t('themeCleanDetail', '清爽详情', 'Clean Detail');
@@ -76,11 +81,19 @@ class PrintStudioLocalizations {
   String get borderApproval => _t('borderApproval', '审批', 'Approval');
   String get borderFooter => _t('borderFooter', '页脚', 'Footer');
 
-  String get chromeSection => _t('chromeSection', '页码与水印', 'Page & Watermark');
+  String get chromeSection => _t('chromeSection', '显示与水印', 'Display & Watermark');
   String get showPageNumbers => _t('showPageNumbers', '显示页码', 'Page Numbers');
+  String get hideEmptyFields =>
+      _t('hideEmptyFields', '隐藏主表空字段', 'Hide Empty Fields');
   String get hideEmptyColumns =>
       _t('hideEmptyColumns', '隐藏明细空列', 'Hide Empty Columns');
+  String get autoTableSummary =>
+      _t('autoTableSummary', '明细自动合计', 'Auto Table Summary');
+  String get showHeaderBarcode =>
+      _t('showHeaderBarcode', '显示单据二维码', 'Header QR Code');
   String get showWatermark => _t('showWatermark', '平铺水印', 'Watermark');
+  String get selectAllCols => _t('selectAllCols', '全选', 'All');
+  String get selectNonEmptyCols => _t('selectNonEmptyCols', '仅非空', 'Non-Empty');
   String get watermarkHint =>
       _t('watermarkHint', '输入水印文案（支持 {userName}）', 'Watermark text');
 

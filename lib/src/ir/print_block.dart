@@ -386,6 +386,8 @@ class PrintSpanGridCell {
     this.borderColorHex,
     this.hasBorder = true,
     this.paddingHorizontal,
+    this.paddingLeft,
+    this.paddingRight,
     this.paddingVertical,
     this.alignment,
     this.verticalAlignment = PrintVerticalAlignment.middle,
@@ -404,6 +406,8 @@ class PrintSpanGridCell {
   final String? borderColorHex;
   final bool hasBorder;
   final double? paddingHorizontal;
+  final double? paddingLeft;
+  final double? paddingRight;
   final double? paddingVertical;
   final PrintTextAlignment? alignment;
   final PrintVerticalAlignment verticalAlignment;
@@ -482,6 +486,7 @@ final class PrintHeaderBlock extends PrintBlock {
     String? title,
     String? subtitle,
     PrintBarcodeSpec? barcode,
+    bool clearBarcode = false,
     List<PrintGridItem>? metaItems,
     bool? showBottomDivider,
   }) {
@@ -492,7 +497,7 @@ final class PrintHeaderBlock extends PrintBlock {
       companyName: companyName ?? this.companyName,
       title: title ?? this.title,
       subtitle: subtitle ?? this.subtitle,
-      barcode: barcode ?? this.barcode,
+      barcode: clearBarcode ? null : (barcode ?? this.barcode),
       metaItems: metaItems ?? this.metaItems,
       showBottomDivider: showBottomDivider ?? this.showBottomDivider,
     );

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../ir/print_block.dart';
+import '../ir/print_cell.dart';
 import '../ir/print_document.dart';
 import '../ir/print_page_chrome.dart';
 import '../ir/print_page_setup.dart';
@@ -32,6 +33,7 @@ class LayoutConfigPanel extends StatefulWidget {
 class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
   late final TextEditingController _watermarkController;
   final Set<String> _expandedBlockIds = <String>{};
+  int _activeTab = 0; // 0 = 排版设置, 1 = 区块与字段
 
   @override
   void initState() {
@@ -59,6 +61,17 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
     super.dispose();
   }
 
+  bool get _hasDocumentBarcode {
+    for (final PrintBlock b in widget.document.blocks) {
+      if (b is PrintHeaderBlock &&
+          b.barcode != null &&
+          b.barcode!.data.trim().isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   @override
   Widget build(BuildContext context) {
     final PrintStudioLocalizations l10n =
@@ -75,6 +88,163 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
         ? theme.colorScheme.outlineVariant
         : const Color(0xFFE9EEF7);
 
+    return Column(
+      children: <Widget>[
+        Padding(
+          padding: const EdgeInsets.fromLTRB(12, 10, 12, 6),
+          child: _buildSegmentedTabBar(
+            l10n: l10n,
+            brandBlue: brandBlue,
+            isDark: isDark,
+            borderColor: borderColor,
+            theme: theme,
+          ),
+        ),
+        Expanded(
+          child: _activeTab == 0
+              ? _buildLayoutTab(
+                  l10n: l10n,
+                  theme: theme,
+                  isDark: isDark,
+                  brandBlue: brandBlue,
+                  cardBg: cardBg,
+                  borderColor: borderColor,
+                )
+              : _buildBlocksTab(
+                  l10n: l10n,
+                  theme: theme,
+                  isDark: isDark,
+                  brandBlue: brandBlue,
+                  cardBg: cardBg,
+                  borderColor: borderColor,
+                ),
+        ),
+        Container(
+          padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+          decoration: BoxDecoration(
+            color: cardBg,
+            border: Border(top: BorderSide(color: borderColor, width: 1)),
+          ),
+          child: SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              style: OutlinedButton.styleFrom(
+                padding: const EdgeInsets.symmetric(vertical: 9),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              onPressed: widget.onReset,
+              icon: const Icon(Icons.restart_alt, size: 17),
+              label: Text(
+                l10n.actionReset,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSegmentedTabBar({
+    required PrintStudioLocalizations l10n,
+    required Color brandBlue,
+    required bool isDark,
+    required Color borderColor,
+    required ThemeData theme,
+  }) {
+    final Color trackBg = isDark
+        ? theme.colorScheme.surfaceContainerHighest
+        : const Color(0xFFEEF3FB);
+    final Color activeBg = isDark
+        ? theme.colorScheme.surfaceContainerLow
+        : Colors.white;
+
+    Widget tabButton(int idx, IconData icon, String label) {
+      final bool selected = _activeTab == idx;
+      return Expanded(
+        child: InkWell(
+          borderRadius: BorderRadius.circular(9),
+          onTap: () => setState(() => _activeTab = idx),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+            decoration: BoxDecoration(
+              color: selected ? activeBg : Colors.transparent,
+              borderRadius: BorderRadius.circular(9),
+              border: selected
+                  ? Border.all(
+                      color: brandBlue.withValues(alpha: isDark ? 0.5 : 0.25),
+                    )
+                  : null,
+              boxShadow: selected && !isDark
+                  ? <BoxShadow>[
+                      BoxShadow(
+                        color: const Color(0xFF1E3A8A).withValues(alpha: 0.06),
+                        blurRadius: 4,
+                        offset: const Offset(0, 1),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: <Widget>[
+                Icon(
+                  icon,
+                  size: 15,
+                  color: selected
+                      ? brandBlue
+                      : theme.colorScheme.onSurfaceVariant,
+                ),
+                const SizedBox(width: 4),
+                Flexible(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                      color: selected
+                          ? brandBlue
+                          : theme.colorScheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: trackBg,
+        borderRadius: BorderRadius.circular(11),
+        border: Border.all(color: borderColor, width: 1),
+      ),
+      child: Row(
+        children: <Widget>[
+          tabButton(0, Icons.tune, l10n.tabLayout),
+          const SizedBox(width: 3),
+          tabButton(1, Icons.view_list_outlined, l10n.tabBlocks),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildLayoutTab({
+    required PrintStudioLocalizations l10n,
+    required ThemeData theme,
+    required bool isDark,
+    required Color brandBlue,
+    required Color cardBg,
+    required Color borderColor,
+  }) {
     final PrintThemePreset currentTheme =
         widget.preset.themePreset ?? widget.document.theme.preset;
     final PrintPageSetup currentSetup =
@@ -87,12 +257,12 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
         widget.preset.watermark ??
         widget.document.chrome.watermark ??
         const PrintWatermarkConfig();
-
-    final List<PrintBlockPreset> orderedBlocks = _resolvedBlockPresets();
+    final int currentMainCols = (widget.preset.mainGridColumns ?? 2).clamp(1, 3);
 
     return ListView(
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
       children: <Widget>[
+        // 1. 单据主题（等宽 2×2 卡片网格）
         _buildCard(
           cardBg: cardBg,
           borderColor: borderColor,
@@ -100,50 +270,57 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               _buildSectionHeader(l10n.themeSection, brandBlue, theme),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildEqualRow(
                 children: <Widget>[
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.themeErpGrid,
                     selected: currentTheme == PrintThemePreset.erpGrid,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         themePreset: PrintThemePreset.erpGrid,
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.themeCleanDetail,
                     selected: currentTheme == PrintThemePreset.cleanDetail,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         themePreset: PrintThemePreset.cleanDetail,
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                ],
+              ),
+              const SizedBox(height: 6),
+              _buildEqualRow(
+                children: <Widget>[
+                  _buildSegmentButton(
                     label: l10n.themeOfficialDoc,
                     selected: currentTheme == PrintThemePreset.officialDoc,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         themePreset: PrintThemePreset.officialDoc,
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.themeMinimal,
                     selected: currentTheme == PrintThemePreset.minimal,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         themePreset: PrintThemePreset.minimal,
                       ),
@@ -154,7 +331,9 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             ],
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
+
+        // 2. 纸张与版式（等宽分组控件）
         _buildCard(
           cardBg: cardBg,
           borderColor: borderColor,
@@ -162,24 +341,23 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               _buildSectionHeader(l10n.pageSection, brandBlue, theme),
-              const SizedBox(height: 10),
-              Text(l10n.paperLabel, style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildFieldLabel(l10n.paperLabel, theme),
+              const SizedBox(height: 5),
+              _buildEqualRow(
                 children: <PrintPaperPreset>[
                   PrintPaperPreset.a4,
                   PrintPaperPreset.a5,
                   PrintPaperPreset.a3,
                   PrintPaperPreset.b5,
                 ].map((PrintPaperPreset paper) {
-                  return _buildChoiceChip(
+                  return _buildSegmentButton(
                     label: paper.name.toUpperCase(),
                     selected: currentSetup.preset == paper,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(preset: paper),
                       ),
@@ -187,21 +365,20 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 10),
-              Text(l10n.orientationLabel, style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildFieldLabel(l10n.orientationLabel, theme),
+              const SizedBox(height: 5),
+              _buildEqualRow(
                 children: <Widget>[
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.portrait,
                     icon: Icons.stay_current_portrait,
                     selected:
                         currentSetup.orientation == PrintOrientation.portrait,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(
                           orientation: PrintOrientation.portrait,
@@ -209,14 +386,15 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.landscape,
                     icon: Icons.stay_current_landscape,
                     selected:
                         currentSetup.orientation == PrintOrientation.landscape,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(
                           orientation: PrintOrientation.landscape,
@@ -226,19 +404,18 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Text(l10n.fontScaleLabel, style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildFieldLabel(l10n.fontScaleLabel, theme),
+              const SizedBox(height: 5),
+              _buildEqualRow(
                 children: <Widget>[
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.fontCompact,
                     selected: currentSetup.fontScale == PrintFontScale.compact,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(
                           fontScale: PrintFontScale.compact,
@@ -246,12 +423,13 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.fontStandard,
                     selected: currentSetup.fontScale == PrintFontScale.standard,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(
                           fontScale: PrintFontScale.standard,
@@ -259,13 +437,14 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.fontComfortable,
                     selected:
                         currentSetup.fontScale == PrintFontScale.comfortable,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         pageSetup: currentSetup.copyWith(
                           fontScale: PrintFontScale.comfortable,
@@ -275,53 +454,51 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
-              Text(l10n.mainColumnsLabel, style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildFieldLabel(l10n.mainColumnsLabel, theme),
+              const SizedBox(height: 5),
+              _buildEqualRow(
                 children: <(int, String)>[
                   (1, l10n.oneColumn),
                   (2, l10n.twoColumns),
                   (3, l10n.threeColumns),
                 ].map(((int, String) opt) {
-                  final int currentCols = widget.preset.mainGridColumns ?? 2;
-                  return _buildChoiceChip(
+                  return _buildSegmentButton(
                     label: opt.$2,
-                    selected: currentCols == opt.$1,
+                    selected: currentMainCols == opt.$1,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => _updateMainGridColumns(opt.$1),
+                    theme: theme,
+                    onTap: () => _updateMainGridColumns(opt.$1),
                   );
                 }).toList(),
               ),
-              const SizedBox(height: 10),
-              Text(l10n.wideTableModeLabel, style: theme.textTheme.labelMedium),
-              const SizedBox(height: 6),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildFieldLabel(l10n.wideTableModeLabel, theme),
+              const SizedBox(height: 5),
+              _buildEqualRow(
                 children: <Widget>[
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.tableModeAutoFit,
                     selected: widget.preset.tableOverflowMode ==
                         PrintTableOverflowMode.autoFit,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         tableOverflowMode: PrintTableOverflowMode.autoFit,
                       ),
                     ),
                   ),
-                  _buildChoiceChip(
+                  _buildSegmentButton(
                     label: l10n.tableModeSplitBands,
                     selected: widget.preset.tableOverflowMode ==
                         PrintTableOverflowMode.splitBands,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onSelected: () => widget.onPresetChanged(
+                    theme: theme,
+                    onTap: () => widget.onPresetChanged(
                       widget.preset.copyWith(
                         tableOverflowMode: PrintTableOverflowMode.splitBands,
                       ),
@@ -332,7 +509,9 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             ],
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
+
+        // 3. 分区域边框（单行等宽 4 列）
         _buildCard(
           cardBg: cardBg,
           borderColor: borderColor,
@@ -340,45 +519,49 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               _buildSectionHeader(l10n.borderSection, brandBlue, theme),
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
+              const SizedBox(height: 8),
+              _buildEqualRow(
                 children: <Widget>[
-                  _buildFilterChip(
+                  _buildTogglePill(
                     label: l10n.borderMain,
                     selected: currentBorders.main,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onChanged: (bool v) => _updateBorders(
-                      currentBorders.copyWith(main: v),
+                    theme: theme,
+                    onTap: () => _updateBorders(
+                      currentBorders.copyWith(main: !currentBorders.main),
                     ),
                   ),
-                  _buildFilterChip(
+                  _buildTogglePill(
                     label: l10n.borderTable,
                     selected: currentBorders.table,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onChanged: (bool v) => _updateBorders(
-                      currentBorders.copyWith(table: v),
+                    theme: theme,
+                    onTap: () => _updateBorders(
+                      currentBorders.copyWith(table: !currentBorders.table),
                     ),
                   ),
-                  _buildFilterChip(
+                  _buildTogglePill(
                     label: l10n.borderApproval,
                     selected: currentBorders.approval,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onChanged: (bool v) => _updateBorders(
-                      currentBorders.copyWith(approval: v),
+                    theme: theme,
+                    onTap: () => _updateBorders(
+                      currentBorders.copyWith(
+                        approval: !currentBorders.approval,
+                      ),
                     ),
                   ),
-                  _buildFilterChip(
+                  _buildTogglePill(
                     label: l10n.borderFooter,
                     selected: currentBorders.footer,
                     brandBlue: brandBlue,
                     isDark: isDark,
-                    onChanged: (bool v) => _updateBorders(
-                      currentBorders.copyWith(footer: v),
+                    theme: theme,
+                    onTap: () => _updateBorders(
+                      currentBorders.copyWith(footer: !currentBorders.footer),
                     ),
                   ),
                 ],
@@ -386,7 +569,9 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             ],
           ),
         ),
-        const SizedBox(height: 10),
+        const SizedBox(height: 8),
+
+        // 4. 智能显示与水印
         _buildCard(
           cardBg: cardBg,
           borderColor: borderColor,
@@ -394,33 +579,52 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: <Widget>[
               _buildSectionHeader(l10n.chromeSection, brandBlue, theme),
-              const SizedBox(height: 6),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(l10n.showPageNumbers),
+              const SizedBox(height: 4),
+              _buildCompactSwitch(
+                title: l10n.showPageNumbers,
                 value: showPageNumbers,
-                activeThumbColor: brandBlue,
+                brandBlue: brandBlue,
                 onChanged: (bool v) => widget.onPresetChanged(
                   widget.preset.copyWith(showPageNumbers: v),
                 ),
               ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(l10n.hideEmptyColumns),
+              _buildCompactSwitch(
+                title: l10n.hideEmptyFields,
+                value: widget.preset.hideEmptyFields,
+                brandBlue: brandBlue,
+                onChanged: (bool v) => widget.onPresetChanged(
+                  widget.preset.copyWith(hideEmptyFields: v),
+                ),
+              ),
+              _buildCompactSwitch(
+                title: l10n.hideEmptyColumns,
                 value: widget.preset.hideEmptyColumns,
-                activeThumbColor: brandBlue,
+                brandBlue: brandBlue,
                 onChanged: (bool v) => widget.onPresetChanged(
                   widget.preset.copyWith(hideEmptyColumns: v),
                 ),
               ),
-              SwitchListTile.adaptive(
-                contentPadding: EdgeInsets.zero,
-                dense: true,
-                title: Text(l10n.showWatermark),
+              _buildCompactSwitch(
+                title: l10n.autoTableSummary,
+                value: widget.preset.autoTableSummary,
+                brandBlue: brandBlue,
+                onChanged: (bool v) => widget.onPresetChanged(
+                  widget.preset.copyWith(autoTableSummary: v),
+                ),
+              ),
+              if (_hasDocumentBarcode)
+                _buildCompactSwitch(
+                  title: l10n.showHeaderBarcode,
+                  value: widget.preset.showHeaderBarcode ?? true,
+                  brandBlue: brandBlue,
+                  onChanged: (bool v) => widget.onPresetChanged(
+                    widget.preset.copyWith(showHeaderBarcode: v),
+                  ),
+                ),
+              _buildCompactSwitch(
+                title: l10n.showWatermark,
                 value: currentWatermark.enabled,
-                activeThumbColor: brandBlue,
+                brandBlue: brandBlue,
                 onChanged: (bool v) {
                   final String text = _watermarkController.text.trim().isEmpty
                       ? '内部单据 · 严禁外传'
@@ -481,7 +685,22 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             ],
           ),
         ),
-        const SizedBox(height: 10),
+      ],
+    );
+  }
+
+  Widget _buildBlocksTab({
+    required PrintStudioLocalizations l10n,
+    required ThemeData theme,
+    required bool isDark,
+    required Color brandBlue,
+    required Color cardBg,
+    required Color borderColor,
+  }) {
+    final List<PrintBlockPreset> orderedBlocks = _resolvedBlockPresets();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(12, 4, 12, 12),
+      children: <Widget>[
         _buildCard(
           cardBg: cardBg,
           borderColor: borderColor,
@@ -520,20 +739,159 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
             ],
           ),
         ),
-        const SizedBox(height: 12),
-        SizedBox(
-          width: double.infinity,
-          child: OutlinedButton.icon(
-            onPressed: widget.onReset,
-            icon: const Icon(Icons.restart_alt, size: 18),
-            label: Text(
-              l10n.actionReset,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
+      ],
+    );
+  }
+
+  Widget _buildCompactSwitch({
+    required String title,
+    required bool value,
+    required Color brandBlue,
+    required ValueChanged<bool> onChanged,
+  }) {
+    return SwitchListTile.adaptive(
+      contentPadding: EdgeInsets.zero,
+      dense: true,
+      visualDensity: const VisualDensity(horizontal: 0, vertical: -2),
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      value: value,
+      activeThumbColor: brandBlue,
+      onChanged: onChanged,
+    );
+  }
+
+  Widget _buildFieldLabel(String text, ThemeData theme) {
+    return Text(
+      text,
+      style: theme.textTheme.labelMedium?.copyWith(
+        color: theme.colorScheme.onSurfaceVariant,
+      ),
+    );
+  }
+
+  Widget _buildEqualRow({required List<Widget> children}) {
+    return Row(
+      children: <Widget>[
+        for (int i = 0; i < children.length; i++) ...<Widget>[
+          if (i > 0) const SizedBox(width: 6),
+          Expanded(child: children[i]),
+        ],
+      ],
+    );
+  }
+
+  Widget _buildSegmentButton({
+    required String label,
+    required bool selected,
+    required Color brandBlue,
+    required bool isDark,
+    required ThemeData theme,
+    required VoidCallback onTap,
+    IconData? icon,
+  }) {
+    final Color bg = selected
+        ? brandBlue.withValues(alpha: isDark ? 0.24 : 0.12)
+        : (isDark
+            ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)
+            : const Color(0xFFF7F9FE));
+    final Color fg = selected
+        ? (isDark ? const Color(0xFF93C5FD) : const Color(0xFF2468D8))
+        : theme.colorScheme.onSurface;
+    final Color border = selected
+        ? brandBlue
+        : (isDark ? Colors.white24 : const Color(0xFFDFE7F9));
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: border, width: 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              if (icon != null) ...<Widget>[
+                Icon(icon, size: 14, color: fg),
+                const SizedBox(width: 4),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    color: fg,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-      ],
+      ),
+    );
+  }
+
+  Widget _buildTogglePill({
+    required String label,
+    required bool selected,
+    required Color brandBlue,
+    required bool isDark,
+    required ThemeData theme,
+    required VoidCallback onTap,
+  }) {
+    final Color bg = selected
+        ? brandBlue.withValues(alpha: isDark ? 0.24 : 0.12)
+        : (isDark
+            ? theme.colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)
+            : const Color(0xFFF7F9FE));
+    final Color fg = selected
+        ? (isDark ? const Color(0xFF93C5FD) : const Color(0xFF2468D8))
+        : theme.colorScheme.onSurfaceVariant;
+    final Color border = selected
+        ? brandBlue
+        : (isDark ? Colors.white24 : const Color(0xFFDFE7F9));
+
+    return Material(
+      color: bg,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(8),
+        side: BorderSide(color: border, width: 1),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 7),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: <Widget>[
+              if (selected) ...<Widget>[
+                Icon(Icons.check, size: 13, color: fg),
+                const SizedBox(width: 2),
+              ],
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: fg,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 
@@ -578,7 +936,10 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                 ReorderableDragStartListener(
                   index: index,
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 8,
+                    ),
                     child: Icon(
                       Icons.drag_indicator,
                       size: 18,
@@ -746,32 +1107,76 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
       final List<PrintTableColumn> authCols = block.columns
           .where((PrintTableColumn c) => c.authorizedVisible)
           .toList();
-      return Wrap(
-        spacing: 6,
-        runSpacing: 6,
-        children: authCols.map((PrintTableColumn col) {
-          final bool visible = !blockPreset.hiddenColumns.contains(col.key);
-          return _buildFilterChip(
-            label: col.title,
-            selected: visible,
-            brandBlue: brandBlue,
-            isDark: isDark,
-            onChanged: (bool checked) {
-              final Set<String> nextHidden = Set<String>.of(
-                blockPreset.hiddenColumns,
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: <Widget>[
+          Row(
+            children: <Widget>[
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                ),
+                onPressed: () {
+                  _replaceBlockPreset(
+                    allPresets,
+                    blockPreset.copyWith(hiddenColumns: const <String>{}),
+                  );
+                },
+                child: Text(l10n.selectAllCols),
+              ),
+              if (block.rows.isNotEmpty)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                  ),
+                  onPressed: () {
+                    final Set<String> emptyCols = <String>{};
+                    for (final PrintTableColumn col in authCols) {
+                      final bool hasData = block.rows.any((PrintTableRow r) {
+                        final PrintCellValue? cell = r.cells[col.key];
+                        return cell != null && cell.plainText.trim().isNotEmpty;
+                      });
+                      if (!hasData) emptyCols.add(col.key);
+                    }
+                    _replaceBlockPreset(
+                      allPresets,
+                      blockPreset.copyWith(hiddenColumns: emptyCols),
+                    );
+                  },
+                  child: Text(l10n.selectNonEmptyCols),
+                ),
+            ],
+          ),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: authCols.map((PrintTableColumn col) {
+              final bool visible = !blockPreset.hiddenColumns.contains(col.key);
+              return _buildFilterChip(
+                label: col.title,
+                selected: visible,
+                brandBlue: brandBlue,
+                isDark: isDark,
+                onChanged: (bool checked) {
+                  final Set<String> nextHidden = Set<String>.of(
+                    blockPreset.hiddenColumns,
+                  );
+                  if (!checked) {
+                    nextHidden.add(col.key);
+                  } else {
+                    nextHidden.remove(col.key);
+                  }
+                  _replaceBlockPreset(
+                    allPresets,
+                    blockPreset.copyWith(hiddenColumns: nextHidden),
+                  );
+                },
               );
-              if (!checked) {
-                nextHidden.add(col.key);
-              } else {
-                nextHidden.remove(col.key);
-              }
-              _replaceBlockPreset(
-                allPresets,
-                blockPreset.copyWith(hiddenColumns: nextHidden),
-              );
-            },
-          );
-        }).toList(),
+            }).toList(),
+          ),
+        ],
       );
     }
 
@@ -851,14 +1256,15 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
     PrintBlockPreset updatedItem,
   ) {
     final List<PrintBlockPreset> updated = current
-        .map((PrintBlockPreset item) => item.id == updatedItem.id ? updatedItem : item)
+        .map(
+          (PrintBlockPreset item) =>
+              item.id == updatedItem.id ? updatedItem : item,
+        )
         .toList();
     widget.onPresetChanged(widget.preset.copyWith(blocks: updated));
   }
 
   void _updateMainGridColumns(int cols) {
-    // 切换主表全局列数（1/2/3 列）时，清除旧的单字段非整行 span 覆盖，
-    // 保留 2/3 列下用户手动固定为整行（24）的长文本字段；切 1 列时全量合并整行。
     final List<PrintBlockPreset> nextBlocks = widget.preset.blocks.map((
       PrintBlockPreset bp,
     ) {
@@ -878,7 +1284,6 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
   }
 
   void _updateBorders(PrintBorderRegions nextBorders) {
-    // 清除单块 showBorder 覆盖以便区域边框立即生效
     final List<PrintBlockPreset> nextBlocks = widget.preset.blocks.map((
       PrintBlockPreset bp,
     ) {
@@ -908,7 +1313,7 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
       ),
       clipBehavior: Clip.antiAlias,
       child: Padding(
-        padding: const EdgeInsets.all(12),
+        padding: const EdgeInsets.all(11),
         child: child,
       ),
     );
@@ -944,26 +1349,10 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
     required Color brandBlue,
     required bool isDark,
     required VoidCallback onSelected,
-    IconData? icon,
     bool compact = false,
   }) {
     return ChoiceChip(
-      label: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: <Widget>[
-          if (icon != null) ...<Widget>[
-            Icon(icon, size: 14),
-            const SizedBox(width: 4),
-          ],
-          Flexible(
-            child: Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ),
-        ],
-      ),
+      label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       selected: selected,
       visualDensity: compact ? VisualDensity.compact : VisualDensity.standard,
       selectedColor: brandBlue.withValues(alpha: isDark ? 0.28 : 0.14),
@@ -986,6 +1375,7 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
     return FilterChip(
       label: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis),
       selected: selected,
+      visualDensity: VisualDensity.compact,
       selectedColor: brandBlue.withValues(alpha: isDark ? 0.28 : 0.14),
       checkmarkColor: brandBlue,
       side: BorderSide(

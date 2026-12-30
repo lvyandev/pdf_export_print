@@ -178,6 +178,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
     PdfImageLoader? imageLoader,
     PrintStudioLocalizations? localizations,
     PrintPdfPreviewBuilder? previewBuilder,
+    bool rebuildPreviewOnChange = true,
     bool showConfigPanel = true,
   }) {
     final PrintDocument doc = toPrintDocument(
@@ -211,6 +212,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       imageLoader: imageLoader,
       localizations: localizations,
       previewBuilder: previewBuilder,
+      rebuildPreviewOnChange: rebuildPreviewOnChange,
       title: title,
       showConfigPanel: showConfigPanel,
     );
@@ -401,6 +403,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     PdfImageLoader? imageLoader,
     PrintStudioLocalizations? localizations,
     PrintPdfPreviewBuilder? previewBuilder,
+    bool rebuildPreviewOnChange = true,
     bool showConfigPanel = true,
   }) {
     final PrintDocument doc = toPrintDocument(
@@ -436,6 +439,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       imageLoader: imageLoader,
       localizations: localizations,
       previewBuilder: previewBuilder,
+      rebuildPreviewOnChange: rebuildPreviewOnChange,
       title: title,
       showConfigPanel: showConfigPanel,
     );
@@ -471,6 +475,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     PdfImageLoader? imageLoader,
     PrintStudioLocalizations? localizations,
     PrintPdfPreviewBuilder? previewBuilder,
+    bool rebuildPreviewOnChange = true,
     bool showConfigPanel = true,
   }) {
     final List<PrintDocument> docs = buildBatchDocuments(
@@ -503,6 +508,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       imageLoader: imageLoader,
       localizations: localizations,
       previewBuilder: previewBuilder,
+      rebuildPreviewOnChange: rebuildPreviewOnChange,
       title: title,
       showConfigPanel: showConfigPanel,
     );

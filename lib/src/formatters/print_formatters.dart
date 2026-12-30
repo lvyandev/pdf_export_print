@@ -500,4 +500,232 @@ class PrintFormatters {
     }
     return str;
   }
+
+  static final RegExp _midnightDateRegex = RegExp(
+    r'^(\d{4}[-/]\d{1,2}[-/]\d{1,2})[ T]00:00:00(?:\.0+)?$',
+  );
+  static final RegExp _numericDisplayRegex = RegExp(
+    r'^[+-]?[¥￥$€£]?\s*\d{1,3}(?:,\d{3})*(?:\.\d+)?%?$|^[-+]?[¥￥$€£]?\s*\d+(?:\.\d+)?%?$',
+  );
+  static final RegExp _dateLikeDisplayRegex = RegExp(
+    r'^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?$',
+  );
+
+  /// 清理纯日期字符串末尾冗余的 `00:00:00` 午夜时分秒（非午夜真实时刻原样保留）。
+  static String cleanDateDisplay(String text) {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) return text;
+    final RegExpMatch? m = _midnightDateRegex.firstMatch(trimmed);
+    return m != null ? m.group(1)! : text;
+  }
+
+  /// 判断展示文本是否为纯数值/货币/百分比格式（如 `-1,220`、`1,151.89`、`6%`、`0`）。
+  static bool isNumericDisplayText(String text) {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    return _numericDisplayRegex.hasMatch(trimmed);
+  }
+
+  /// 判断展示文本是否为标准日期/日期时间格式（如 `2026-12-17` 或 `2026-12-17 14:30:00`）。
+  static bool isDateDisplayText(String text) {
+    final String trimmed = text.trim();
+    if (trimmed.isEmpty) return false;
+    return _dateLikeDisplayRegex.hasMatch(trimmed);
+  }
+
+  /// 判断列标题是否属于标识符/非累加类字段（编号、单号、卡号、账号、经办人、电话等，不应右对齐数值化或求和）。
+  static bool isIdentifierColumnTitle(String title) {
+    final String t = title.trim().toLowerCase();
+    if (t.isEmpty) return false;
+    const List<String> markers = <String>[
+      '编号',
+      '单号',
+      '编码',
+      '卡号',
+      '账号',
+      '联行号',
+      '序号',
+      '经办人',
+      '操作人',
+      '填报人',
+      '电话',
+      '手机',
+      '身份证',
+      '税号',
+      '邮编',
+      'code',
+      'no.',
+      'id',
+      'phone',
+    ];
+    for (final String m in markers) {
+      if (t.contains(m)) return true;
+    }
+    return false;
+  }
+
+  /// 判断列标题是否适合在「明细自动合计」中参与求和（仅累加数量/金额/税额/支付等，严禁对单价/税率/结算价/编号求和）。
+  static bool isAdditiveFinancialColumnTitle(String title) {
+    final String t = title.trim().toLowerCase();
+    if (t.isEmpty || isIdentifierColumnTitle(t)) return false;
+    const List<String> excludes = <String>[
+      '单价',
+      '结算价',
+      '市场价',
+      '合同价',
+      '税率',
+      '比例',
+      '占比',
+      '折扣',
+      '系数',
+      '%',
+      '日期',
+      '时间',
+      '年份',
+      '月份',
+      'rate',
+      'price',
+    ];
+    for (final String ex in excludes) {
+      if (t.contains(ex)) return false;
+    }
+    const List<String> includes = <String>[
+      '金额',
+      '总额',
+      '税额',
+      '小计',
+      '合计',
+      '数量',
+      '扣款',
+      '扣减',
+      '实付',
+      '已付',
+      '未付',
+      '支付',
+      '付款',
+      '收款',
+      '费用',
+      '价款',
+      '重量',
+      '面积',
+      '体积',
+      'amount',
+      'total',
+      'qty',
+      'quantity',
+      'tax',
+    ];
+    for (final String inc in includes) {
+      if (t.contains(inc)) return true;
+    }
+    return false;
+  }
+
+  /// 判断列标题是否为纯数量/计数类列（全整数时合计不强补 `.00`）。
+  static bool isQuantityColumnTitle(String title) {
+    final String t = title.trim().toLowerCase();
+    const List<String> qtyMarkers = <String>[
+      '数量',
+      '件数',
+      '人数',
+      '条数',
+      '套数',
+      '台数',
+      'qty',
+      'quantity',
+      'count',
+    ];
+    for (final String m in qtyMarkers) {
+      if (t.contains(m)) return true;
+    }
+    return false;
+  }
+
+  /// 计算字符串视觉宽度（以单个汉字 `1.0` 为基准，ASCII/标点约 `0.56`）。
+  static double estimateTextWidthPt(String text, double fontSize) {
+    double units = 0;
+    for (final int rune in text.runes) {
+      units += rune > 0x7F ? 1.02 : 0.56;
+    }
+    return units * fontSize;
+  }
+
+  /// 智能表头断行：避免在窄列中出现孤立右括号 `)` 或末行单字挂尾（如 `所属成本结\n构`、`税率(%\n)`）。
+  static String smartWrapHeader(
+    String title, {
+    required double availablePt,
+    required double fontSize,
+  }) {
+    final String clean = title.trim();
+    if (clean.isEmpty || clean.contains('\n') || availablePt <= 0) {
+      return title;
+    }
+    // 放得下 1 行时绝不人为折行
+    if (estimateTextWidthPt(clean, fontSize) <= availablePt * 0.94) {
+      return clean;
+    }
+
+    // 1. 优先在半角/全角左括号前断行（如 `单价(含税)` -> `单价\n(含税)`、`税率(%)` -> `税率\n(%)`）
+    final int parenIdx = clean.indexOf(RegExp(r'[\(（]'));
+    if (parenIdx >= 2 && parenIdx < clean.length - 1) {
+      final String head = clean.substring(0, parenIdx).trimRight();
+      final String tail = clean.substring(parenIdx).trimLeft();
+      if (head.isNotEmpty && tail.isNotEmpty) {
+        return '$head\n$tail';
+      }
+    }
+
+    // 2. 含斜杠 `/` 时在最接近视觉中点的 `/` 后断行（如 `描述/规格/特征` -> `描述/规格/\n特征`）
+    if (clean.contains('/')) {
+      final List<int> slashIndices = <int>[];
+      for (int i = 1; i < clean.length - 1; i++) {
+        if (clean[i] == '/') slashIndices.add(i);
+      }
+      if (slashIndices.isNotEmpty) {
+        final double target = clean.length / 2.0;
+        int bestSlash = slashIndices.first;
+        double bestDist = (bestSlash + 1 - target).abs();
+        for (final int idx in slashIndices) {
+          final double dist = (idx + 1 - target).abs();
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestSlash = idx;
+          }
+        }
+        final String left = clean.substring(0, bestSlash + 1);
+        final String right = clean.substring(bestSlash + 1);
+        if (right.length >= 2) {
+          return '$left\n$right';
+        }
+      }
+    }
+
+    // 3. 纯文本超过单行宽度时，检测自然折行是否会产生 1 字孤尾，若会则做均衡两行切分
+    final List<int> runes = clean.runes.toList();
+    if (runes.length >= 4 && !clean.contains(' ')) {
+      final double fullW = estimateTextWidthPt(clean, fontSize);
+      final double ratio = availablePt / (fullW > 0 ? fullW : 1.0);
+      final int approxPerLine = (runes.length * ratio).floor().clamp(1, runes.length);
+      final int remainder = runes.length % approxPerLine;
+      if (approxPerLine >= 2 &&
+          (remainder == 1 || runes.length - approxPerLine == 1)) {
+        int splitAt = (runes.length / 2).ceil();
+        // 优先保留偶数词界并充分利用首行宽度（如 6 字在可容 5 字列中拆为 4+2「所属成本\n结构」「成本结构\n编号」）
+        final int pullOne = approxPerLine - 1;
+        if (runes.length.isEven &&
+            pullOne >= 2 &&
+            pullOne.isEven &&
+            runes.length - pullOne >= 2) {
+          splitAt = pullOne;
+        }
+        if (splitAt >= 2 && runes.length - splitAt >= 2) {
+          final String first = String.fromCharCodes(runes.sublist(0, splitAt));
+          final String second = String.fromCharCodes(runes.sublist(splitAt));
+          return '$first\n$second';
+        }
+      }
+    }
+
+    return clean;
+  }
 }

@@ -106,7 +106,7 @@ void main() {
           await tester.pumpAndSettle();
 
           // 切换主题并校验回调
-          final Finder themeChip = find.widgetWithText(ChoiceChip, '公文红头');
+          final Finder themeChip = find.text('公文红头');
           await tester.ensureVisible(themeChip);
           await tester.tap(themeChip);
           await tester.pumpAndSettle();
@@ -147,7 +147,7 @@ void main() {
           expect(find.textContaining('PREVIEW:doc-1:cleanDetail:portrait'), findsOneWidget);
 
           // 切换横向
-          final Finder landscapeChip = find.widgetWithText(ChoiceChip, '横向');
+          final Finder landscapeChip = find.text('横向');
           await tester.ensureVisible(landscapeChip);
           await tester.tap(landscapeChip);
           await tester.pumpAndSettle();

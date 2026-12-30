@@ -44,7 +44,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.1.0',
+        creator: 'pdf_export_print 1.2.0',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -124,7 +124,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.1.0',
+        creator: 'pdf_export_print 1.2.0',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -244,16 +244,11 @@ class PdfDocumentEngine {
                 )
               : null,
         ),
-        header: (document.chrome.header != null && !document.chrome.header!.isEmpty)
-            ? (pw.Context pageCtx) => _buildChromeSlot(
-                slot: document.chrome.header!,
-                pageNumber: pageCtx.pageNumber,
-                pagesCount: pageCtx.pagesCount,
-                variables: chromeVars,
-                ctx: ctx,
-                isHeader: true,
-              )
-            : null,
+        header: _buildPageHeaderCallback(
+          document: document,
+          chromeVars: chromeVars,
+          ctx: ctx,
+        ),
         footer: _shouldRenderFooter(document.chrome)
             ? (pw.Context pageCtx) => _buildEffectiveFooter(
                 chrome: document.chrome,
@@ -301,6 +296,47 @@ class PdfDocumentEngine {
     }
     final int estimated = (totalRows / 8).ceil() + 30;
     return math.max(setup.maxPages, estimated).clamp(20, 2000);
+  }
+
+  pw.BuildCallback? _buildPageHeaderCallback({
+    required PrintDocument document,
+    required Map<String, String> chromeVars,
+    required PrintRenderContext ctx,
+  }) {
+    if (document.chrome.header != null && !document.chrome.header!.isEmpty) {
+      return (pw.Context pageCtx) => _buildChromeSlot(
+        slot: document.chrome.header!,
+        pageNumber: pageCtx.pageNumber,
+        pagesCount: pageCtx.pagesCount,
+        variables: chromeVars,
+        ctx: ctx,
+        isHeader: true,
+      );
+    }
+    if (document.chrome.showContinuationHeader &&
+        document.title.trim().isNotEmpty) {
+      final PrintHeaderFooterSlot continuationSlot = PrintHeaderFooterSlot(
+        left: document.title.trim(),
+        right: (document.subtitle != null && document.subtitle!.trim().isNotEmpty)
+            ? document.subtitle!.trim()
+            : null,
+        showDivider: true,
+      );
+      return (pw.Context pageCtx) {
+        if (pageCtx.pageNumber <= 1 || pageCtx.pagesCount <= 1) {
+          return pw.SizedBox();
+        }
+        return _buildChromeSlot(
+          slot: continuationSlot,
+          pageNumber: pageCtx.pageNumber,
+          pagesCount: pageCtx.pagesCount,
+          variables: chromeVars,
+          ctx: ctx,
+          isHeader: true,
+        );
+      };
+    }
+    return null;
   }
 
   bool _shouldRenderFooter(PrintPageChrome chrome) {

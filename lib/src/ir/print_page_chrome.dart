@@ -272,6 +272,7 @@ class PrintPageChrome {
   const PrintPageChrome({
     this.header,
     this.footer,
+    this.showContinuationHeader = true,
     this.showPageNumbers = true,
     this.pageNumberTemplate = '第 {page} / {pages} 页',
     this.pageNumberAlignment = PrintTextAlignment.right,
@@ -281,6 +282,9 @@ class PrintPageChrome {
 
   final PrintHeaderFooterSlot? header;
   final PrintHeaderFooterSlot? footer;
+
+  /// 当未指定自定义 [header] 且文档跨多页时，是否在第 2 页及之后顶部自动渲染精简续页页眉（单据标题 + 单据编号）。
+  final bool showContinuationHeader;
 
   /// 是否在页脚自动展示真页码（若 [footer] 未显式占用对应槽位则自动注入）。
   final bool showPageNumbers;
@@ -297,6 +301,7 @@ class PrintPageChrome {
     bool clearHeader = false,
     PrintHeaderFooterSlot? footer,
     bool clearFooter = false,
+    bool? showContinuationHeader,
     bool? showPageNumbers,
     String? pageNumberTemplate,
     PrintTextAlignment? pageNumberAlignment,
@@ -307,6 +312,8 @@ class PrintPageChrome {
     return PrintPageChrome(
       header: clearHeader ? null : (header ?? this.header),
       footer: clearFooter ? null : (footer ?? this.footer),
+      showContinuationHeader:
+          showContinuationHeader ?? this.showContinuationHeader,
       showPageNumbers: showPageNumbers ?? this.showPageNumbers,
       pageNumberTemplate: pageNumberTemplate ?? this.pageNumberTemplate,
       pageNumberAlignment: pageNumberAlignment ?? this.pageNumberAlignment,
@@ -318,6 +325,7 @@ class PrintPageChrome {
   Map<String, dynamic> toJson() => <String, dynamic>{
     if (header != null) 'header': header!.toJson(),
     if (footer != null) 'footer': footer!.toJson(),
+    'showContinuationHeader': showContinuationHeader,
     'showPageNumbers': showPageNumbers,
     'pageNumberTemplate': pageNumberTemplate,
     'pageNumberAlignment': pageNumberAlignment.name,
@@ -345,6 +353,7 @@ class PrintPageChrome {
       footer: rawFooter is Map<String, dynamic>
           ? PrintHeaderFooterSlot.fromJson(rawFooter)
           : null,
+      showContinuationHeader: json['showContinuationHeader'] as bool? ?? true,
       showPageNumbers: json['showPageNumbers'] as bool? ?? true,
       pageNumberTemplate:
           json['pageNumberTemplate']?.toString() ?? '第 {page} / {pages} 页',
