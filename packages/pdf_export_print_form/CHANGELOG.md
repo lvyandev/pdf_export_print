@@ -1,3 +1,9 @@
+## 1.2.0 - 2026-12-30
+
+- Upgrade dependencies to `junny_form ^0.11.0` and `pdf_export_print ^1.5.0`.
+- **Subtable image/attachment & signature mapping**: Pass `attachmentUrlResolver` into `_mapSubtable` to resolve structured `PrintImageSource` / `PrintAttachmentItem` lists (avoiding filename-as-URL 404s and raw `Map.toString()` leakage); evaluate `_mapFieldKind` before skipping attachments so `formatHint == 'signature'` fields resolve through `attachmentUrlResolver` without duplicating into the attachment gallery.
+- **RichText, custom field safety, authoritative summaries & IO-02 metadata isolation**: Support `richText` formatHint, add optional `customFieldValueMapper` with safe readable-text fallback, pass through authoritative `summaries`/`summaryTexts` to `PrintFormSubtable`, and strip all `authorizedVisible == false` keys (including nested v3 `attachments` container keys) from `PrintFormSnapshot.metadata`.
+
 ## 1.1.1 - 2026-12-30
 
 - Upgrade dependency to `pdf_export_print ^1.4.0`.

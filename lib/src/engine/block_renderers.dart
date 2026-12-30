@@ -1057,7 +1057,15 @@ class PrintBlockRenderers {
 
     // 3. 合计行（使用定点 BigInt 缩放算术彻底杜绝浮点误差；抽样预览时仍按全量行统计）
     final List<PrintTableRow> summaryRows = block.summarySourceRows ?? block.rows;
-    if (block.showSummaryRow && summaryRows.isNotEmpty) {
+    final bool hasPrecomputedSummary = visibleCols.any(
+      (PrintTableColumn c) =>
+          c.enableSummary &&
+          c.summaryMode == PrintSummaryMode.custom &&
+          c.customSummaryText != null &&
+          c.customSummaryText!.trim().isNotEmpty,
+    );
+    if (block.showSummaryRow &&
+        (summaryRows.isNotEmpty || hasPrecomputedSummary)) {
       final List<PrintSpanGridCell> summaryCells = <PrintSpanGridCell>[];
       if (block.showIndexColumn) {
         summaryCells.add(

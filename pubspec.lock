@@ -217,26 +217,26 @@ packages:
     dependency: transitive
     description:
       name: junny_core_utils
-      sha256: "9d5df29679b08531700731819e117f2e2048072f5cb28e5c846de3d8b7839734"
+      sha256: "6a10fcf1ebe458e28486405cdf183c0aab049ff2cc2432452c8bc9acec41655b"
       url: "https://pub.dev"
     source: hosted
-    version: "0.1.6"
+    version: "0.1.8"
   junny_form:
     dependency: transitive
     description:
       name: junny_form
-      sha256: "9ecf91f4bf02baba22ccc598468fadc029087f200a577dd3bf4bed87bebdfe47"
+      sha256: "26364726a8c038ea2537249a23b696689d4da5345b5868597ed1c9c44eacd2ee"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.0"
+    version: "0.11.0"
   junny_widget:
     dependency: transitive
     description:
       name: junny_widget
-      sha256: "09d63922f5c6fcf97bf610e5a3df40ec33d95aceaa30e2b85a7680570831df4b"
+      sha256: "46caec47385be5b30ba42bf206c080df29495318701abeea025c206776894534"
       url: "https://pub.dev"
     source: hosted
-    version: "0.10.1"
+    version: "0.11.0"
   leak_tracker:
     dependency: transitive
     description:

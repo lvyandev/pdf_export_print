@@ -216,12 +216,45 @@ class PrintAttachmentItem {
   };
 
   factory PrintAttachmentItem.fromJson(Map<String, dynamic> json) {
+    String? pickNonEmpty(List<String> keys) {
+      for (final String key in keys) {
+        final Object? raw = json[key];
+        if (raw != null) {
+          final String trimmed = raw.toString().trim();
+          if (trimmed.isNotEmpty) return trimmed;
+        }
+      }
+      return null;
+    }
+
+    int? pickSize(List<String> keys) {
+      for (final String key in keys) {
+        final Object? raw = json[key];
+        if (raw is num) return raw.toInt();
+        if (raw is String) {
+          final int? parsed = int.tryParse(raw.trim());
+          if (parsed != null) return parsed;
+        }
+      }
+      return null;
+    }
+
     return PrintAttachmentItem(
-      name: json['name']?.toString() ?? json['fileName']?.toString() ?? '未命名附件',
-      url: json['url']?.toString() ?? json['fileUrl']?.toString(),
-      sizeBytes: (json['sizeBytes'] as num?)?.toInt() ??
-          (json['size'] as num?)?.toInt(),
-      mimeType: json['mimeType']?.toString(),
+      name: pickNonEmpty(const <String>[
+            'name',
+            'fileName',
+            'originalName',
+            'fileKey',
+          ]) ??
+          '未命名附件',
+      url: pickNonEmpty(const <String>[
+        'url',
+        'fileUrl',
+        'downloadUrl',
+        'previewUrl',
+      ]),
+      sizeBytes: pickSize(const <String>['sizeBytes', 'fileSize', 'size']),
+      mimeType: pickNonEmpty(const <String>['mimeType', 'contentType']),
       isImage: json['isImage'] as bool?,
     );
   }

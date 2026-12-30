@@ -24,6 +24,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -36,6 +37,12 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       authorizedVisibilityOverrides: authorizedVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
     );
+    final Set<String> unauthorizedKeys =
+        JunnyFormPrintMapper.collectUnauthorizedKeys(
+          schema: schema,
+          formData: formSnapshot.rawFormData,
+          authorizedVisibilityOverrides: authorizedVisibilityOverrides,
+        );
     return JunnyFormPrintMapper.toPrintSnapshot(
       formSnapshot,
       id: id,
@@ -48,8 +55,10 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       approvals: approvals,
       footerItems: footerItems,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       metadata: metadata,
+      excludedMetadataKeys: unauthorizedKeys,
     );
   }
 
@@ -67,6 +76,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -90,6 +100,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       approvals: approvals,
       footerItems: footerItems,
@@ -118,6 +129,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -142,6 +154,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       approvals: approvals,
       footerItems: footerItems,
@@ -168,6 +181,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -207,6 +221,7 @@ extension JunnyFormControllerPrintX on JunnyFormController {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       approvals: approvals,
       footerItems: footerItems,
@@ -256,6 +271,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -270,6 +286,12 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       authorizedVisibilityOverrides: authorizedVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
     );
+    final Set<String> unauthorizedKeys =
+        JunnyFormPrintMapper.collectUnauthorizedKeys(
+          schema: this,
+          formData: data,
+          authorizedVisibilityOverrides: authorizedVisibilityOverrides,
+        );
     return JunnyFormPrintMapper.toPrintSnapshot(
       formSnapshot,
       id: id,
@@ -282,8 +304,10 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       approvals: approvals,
       footerItems: footerItems,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       metadata: metadata,
+      excludedMetadataKeys: unauthorizedKeys,
     );
   }
 
@@ -303,6 +327,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -328,6 +353,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       approvals: approvals,
       footerItems: footerItems,
@@ -357,6 +383,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     PrintThemeData? theme,
     PrintPageSetup? pageSetup,
@@ -384,6 +411,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
           subtableVisibilityOverrides: subtableVisibilityOverrides,
           attachmentUrlPrefix: attachmentUrlPrefix,
           attachmentUrlResolver: attachmentUrlResolver,
+          customFieldValueMapper: customFieldValueMapper,
           includeAttachmentsGallery: includeAttachmentsGallery,
           theme: theme,
           pageSetup: pageSetup,
@@ -412,6 +440,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
@@ -453,6 +482,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       approvals: approvals,
       footerItems: footerItems,
@@ -499,6 +529,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     Map<String, bool>? subtableVisibilityOverrides,
     String? attachmentUrlPrefix,
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
+    JunnyPrintCustomFieldValueMapper? customFieldValueMapper,
     bool includeAttachmentsGallery = true,
     PrintThemeData? theme,
     PrintPageSetup? pageSetup,
@@ -546,6 +577,7 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       subtableVisibilityOverrides: subtableVisibilityOverrides,
       attachmentUrlPrefix: attachmentUrlPrefix,
       attachmentUrlResolver: attachmentUrlResolver,
+      customFieldValueMapper: customFieldValueMapper,
       includeAttachmentsGallery: includeAttachmentsGallery,
       theme: theme,
       pageSetup: pageSetup,

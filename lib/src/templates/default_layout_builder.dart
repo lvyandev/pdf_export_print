@@ -202,6 +202,7 @@ class DefaultLayoutBuilder {
     int resolvedSpan = field.span.clamp(1, 24);
     final String text = cell.plainText;
     if (field.fieldType == PrintFieldType.multiline ||
+        field.fieldType == PrintFieldType.richText ||
         field.fieldType == PrintFieldType.image ||
         field.fieldType == PrintFieldType.attachment ||
         text.contains('\n') ||
@@ -319,6 +320,25 @@ class DefaultLayoutBuilder {
     final List<PrintTableColumn> columns = sub.columns.map((
       PrintFormSubtableColumn c,
     ) {
+      final String? precomputedSummary = _resolvePrecomputedSummaryText(
+        c,
+        summaryTexts: sub.summaryTexts,
+        summaries: sub.summaries,
+      );
+      if (precomputedSummary != null) {
+        return PrintTableColumn(
+          key: c.key,
+          title: c.title,
+          widthFlex: c.widthFlex,
+          alignment: c.alignment,
+          visible: c.visible,
+          authorizedVisible: c.authorizedVisible,
+          enableSummary: true,
+          summaryMode: PrintSummaryMode.custom,
+          summaryPrecision: c.summaryPrecision,
+          customSummaryText: precomputedSummary,
+        );
+      }
       return PrintTableColumn(
         key: c.key,
         title: c.title,
@@ -349,6 +369,27 @@ class DefaultLayoutBuilder {
           cells[col.key] = imgs.isNotEmpty
               ? PrintImageCell(imgs, maxHeight: 44)
               : PrintTextCell(emptyText);
+        } else if (meta.fieldType == PrintFieldType.signature) {
+          final List<PrintImageSource> imgs = _extractImages(raw);
+          cells[col.key] = PrintSignatureCell(
+            imgs.isNotEmpty ? imgs.first : null,
+            signerName: imgs.isEmpty && raw is String ? raw.trim() : null,
+          );
+        } else if (meta.fieldType == PrintFieldType.attachment) {
+          final List<PrintAttachmentItem> items = _extractAttachments(raw);
+          if (items.isNotEmpty) {
+            cells[col.key] = PrintAttachmentListCell(items);
+          } else if (raw is String && raw.trim().isNotEmpty) {
+            cells[col.key] = PrintTextCell(
+              raw.trim(),
+              alignment: meta.alignment,
+            );
+          } else {
+            cells[col.key] = PrintTextCell(
+              emptyText,
+              alignment: meta.alignment,
+            );
+          }
         } else if (meta.fieldType == PrintFieldType.number ||
             meta.fieldType == PrintFieldType.currency) {
           final num? parsed = PrintFormatters.tryParseNum(raw);
@@ -387,30 +428,65 @@ class DefaultLayoutBuilder {
     );
   }
 
+  String? _resolvePrecomputedSummaryText(
+    PrintFormSubtableColumn col, {
+    required Map<String, String> summaryTexts,
+    required Map<String, num> summaries,
+  }) {
+    final String? explicitText = summaryTexts[col.key];
+    if (explicitText != null && explicitText.trim().isNotEmpty) {
+      return explicitText.trim();
+    }
+    final num? value = summaries[col.key];
+    if (value == null || !value.isFinite) {
+      return null;
+    }
+    final bool isWholeInt = value is int || value % 1 == 0;
+    if (col.fieldType == PrintFieldType.currency) {
+      return PrintFormatters.thousands(
+        value,
+        decimals: col.decimals ?? 2,
+      );
+    }
+    if (col.useThousands) {
+      return PrintFormatters.thousands(
+        value,
+        decimals: col.decimals ?? (isWholeInt ? 0 : col.summaryPrecision),
+      );
+    }
+    if (col.decimals != null) {
+      return value.toStringAsFixed(col.decimals!);
+    }
+    if (isWholeInt) {
+      return value.toInt().toString();
+    }
+    return value.toStringAsFixed(col.summaryPrecision);
+  }
+
   List<PrintImageSource> _extractImages(Object? value) {
     if (value == null) return const <PrintImageSource>[];
-    if (value is PrintImageSource) return <PrintImageSource>[value];
+    if (value is PrintImageSource) {
+      return value.hasSource ? <PrintImageSource>[value] : const <PrintImageSource>[];
+    }
     if (value is String && value.trim().isNotEmpty) {
       return <PrintImageSource>[PrintImageSource.url(value.trim())];
     }
-    if (value is List) {
+    if (value is Map) {
+      final PrintImageSource? single = _imageFromMap(value);
+      return single != null
+          ? <PrintImageSource>[single]
+          : const <PrintImageSource>[];
+    }
+    if (value is Iterable) {
       final List<PrintImageSource> out = <PrintImageSource>[];
       for (final Object? item in value) {
         if (item is PrintImageSource) {
-          out.add(item);
+          if (item.hasSource) out.add(item);
         } else if (item is String && item.trim().isNotEmpty) {
           out.add(PrintImageSource.url(item.trim()));
         } else if (item is Map) {
-          final String? url =
-              (item['url'] ?? item['fileUrl'] ?? item['src'])?.toString();
-          if (url != null && url.trim().isNotEmpty) {
-            out.add(
-              PrintImageSource.url(
-                url.trim(),
-                name: (item['name'] ?? item['fileName'])?.toString(),
-              ),
-            );
-          }
+          final PrintImageSource? parsed = _imageFromMap(item);
+          if (parsed != null) out.add(parsed);
         }
       }
       return out;
@@ -418,24 +494,93 @@ class DefaultLayoutBuilder {
     return const <PrintImageSource>[];
   }
 
+  PrintImageSource? _imageFromMap(Map<dynamic, dynamic> item) {
+    final String? url = (item['url'] ??
+            item['fileUrl'] ??
+            item['src'] ??
+            item['downloadUrl'] ??
+            item['previewUrl'])
+        ?.toString()
+        .trim();
+    if (url == null || url.isEmpty) return null;
+    final String? name =
+        (item['name'] ?? item['fileName'] ?? item['originalName'])
+            ?.toString()
+            .trim();
+    return PrintImageSource.url(
+      url,
+      name: (name != null && name.isNotEmpty) ? name : null,
+      altText: (name != null && name.isNotEmpty) ? name : null,
+    );
+  }
+
   List<PrintAttachmentItem> _extractAttachments(Object? value) {
     if (value == null) return const <PrintAttachmentItem>[];
     if (value is PrintAttachmentItem) return <PrintAttachmentItem>[value];
-    if (value is List) {
+    if (value is Map) {
+      final Object? nested = value['attachments'];
+      if (nested is Iterable && !_hasAttachmentMetadata(value)) {
+        return _extractAttachments(nested);
+      }
+      if (!_hasAttachmentMetadata(value)) {
+        return const <PrintAttachmentItem>[];
+      }
+      return <PrintAttachmentItem>[
+        PrintAttachmentItem.fromJson(Map<String, dynamic>.from(value)),
+      ];
+    }
+    if (value is Iterable) {
       final List<PrintAttachmentItem> out = <PrintAttachmentItem>[];
       for (final Object? item in value) {
         if (item is PrintAttachmentItem) {
           out.add(item);
         } else if (item is Map) {
-          out.add(
-            PrintAttachmentItem.fromJson(Map<String, dynamic>.from(item)),
-          );
+          if (_hasAttachmentMetadata(item)) {
+            out.add(
+              PrintAttachmentItem.fromJson(Map<String, dynamic>.from(item)),
+            );
+          }
         } else if (item is String && item.trim().isNotEmpty) {
-          out.add(PrintAttachmentItem(name: item.trim(), url: item.trim()));
+          final String trimmed = item.trim();
+          final bool looksLikeUrl = _looksLikeAttachmentUrl(trimmed);
+          out.add(
+            PrintAttachmentItem(
+              name: trimmed,
+              url: looksLikeUrl ? trimmed : null,
+            ),
+          );
         }
       }
       return out;
     }
     return const <PrintAttachmentItem>[];
+  }
+
+  bool _hasAttachmentMetadata(Map<dynamic, dynamic> map) {
+    const List<String> keys = <String>[
+      'name',
+      'fileName',
+      'originalName',
+      'fileKey',
+      'url',
+      'fileUrl',
+      'downloadUrl',
+      'previewUrl',
+    ];
+    for (final String key in keys) {
+      final Object? raw = map[key];
+      if (raw != null && raw.toString().trim().isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _looksLikeAttachmentUrl(String value) {
+    final String lower = value.toLowerCase();
+    return lower.startsWith('http://') ||
+        lower.startsWith('https://') ||
+        lower.startsWith('data:') ||
+        lower.startsWith('/');
   }
 }

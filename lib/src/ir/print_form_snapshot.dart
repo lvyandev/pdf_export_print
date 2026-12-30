@@ -282,6 +282,8 @@ class PrintFormSubtable {
     this.headerGroups = const <PrintTableHeaderGroup>[],
     this.showIndexColumn = true,
     this.showSummaryRow,
+    this.summaries = const <String, num>{},
+    this.summaryTexts = const <String, String>{},
     this.order = 0,
     this.visible = true,
     this.authorizedVisible = true,
@@ -295,6 +297,13 @@ class PrintFormSubtable {
   final List<PrintTableHeaderGroup> headerGroups;
   final bool showIndexColumn;
   final bool? showSummaryRow;
+
+  /// 预计算或服务端权威汇总数值映射（`columnKey -> summaryValue`）。
+  final Map<String, num> summaries;
+
+  /// 预计算或服务端权威汇总展示文本映射（`columnKey -> summaryText`），优先于客户端重算。
+  final Map<String, String> summaryTexts;
+
   final int order;
   final bool visible;
   final bool authorizedVisible;
@@ -312,6 +321,8 @@ class PrintFormSubtable {
           headerGroups.map((PrintTableHeaderGroup g) => g.toJson()).toList(),
     'showIndexColumn': showIndexColumn,
     if (showSummaryRow != null) 'showSummaryRow': showSummaryRow,
+    if (summaries.isNotEmpty) 'summaries': summaries,
+    if (summaryTexts.isNotEmpty) 'summaryTexts': summaryTexts,
     'order': order,
     'visible': visible,
     'authorizedVisible': authorizedVisible,
@@ -349,6 +360,29 @@ class PrintFormSubtable {
         }
       }
     }
+    final Map<String, num> parsedSummaries = <String, num>{};
+    final Object? rawSummaries = json['summaries'];
+    if (rawSummaries is Map) {
+      rawSummaries.forEach((Object? k, Object? v) {
+        if (k == null || v == null) return;
+        if (v is num) {
+          parsedSummaries[k.toString()] = v;
+        } else if (v is String) {
+          final num? parsed = num.tryParse(v.trim());
+          if (parsed != null) {
+            parsedSummaries[k.toString()] = parsed;
+          }
+        }
+      });
+    }
+    final Map<String, String> parsedSummaryTexts = <String, String>{};
+    final Object? rawSummaryTexts = json['summaryTexts'];
+    if (rawSummaryTexts is Map) {
+      rawSummaryTexts.forEach((Object? k, Object? v) {
+        if (k == null || v == null) return;
+        parsedSummaryTexts[k.toString()] = v.toString();
+      });
+    }
     return PrintFormSubtable(
       id: (json['id'] ?? '').toString(),
       title: (json['title'] ?? '').toString(),
@@ -358,6 +392,8 @@ class PrintFormSubtable {
       headerGroups: groups,
       showIndexColumn: json['showIndexColumn'] as bool? ?? true,
       showSummaryRow: json['showSummaryRow'] as bool?,
+      summaries: parsedSummaries,
+      summaryTexts: parsedSummaryTexts,
       order: (json['order'] as num?)?.toInt() ?? 0,
       visible: json['visible'] as bool? ?? true,
       authorizedVisible: json['authorizedVisible'] as bool? ?? true,
