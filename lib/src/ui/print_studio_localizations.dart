@@ -174,6 +174,32 @@ class PrintStudioLocalizations {
   String get selectNonEmptyCols => _t('selectNonEmptyCols', '仅非空', 'Non-Empty');
   String get watermarkHint =>
       _t('watermarkHint', '输入水印文案（支持 {userName}）', 'Watermark text');
+  String get defaultWatermarkText => _t(
+    'defaultWatermarkText',
+    '内部单据 · 严禁外传',
+    'INTERNAL · DO NOT DISTRIBUTE',
+  );
+
+  // 预览提示横幅（大表抽样 / 宽表建议）
+  String largeTableSampledBanner(int sampledRows, int totalRows) => _t(
+    'largeTableSampledBanner',
+    '明细共 {total} 行，实时预览已抽样前 {sampled} 行；打印/导出将输出完整 {total} 行',
+    'Showing first {sampled} of {total} rows for fast preview; Print/Export outputs all {total} rows.',
+  )
+      .replaceAll('{sampled}', '$sampledRows')
+      .replaceAll('{total}', '$totalRows');
+
+  String largeTableAllRowsBanner(int totalRows) => _t(
+    'largeTableAllRowsBanner',
+    '当前正在预览全部 {total} 行明细',
+    'Previewing all {total} rows.',
+  ).replaceAll('{total}', '$totalRows');
+
+  String wideTableHintBanner(int colCount) => _t(
+    'wideTableHintBanner',
+    '明细共 {cols} 列，建议隐藏空列或切换横向打印',
+    'Wide table ({cols} cols): try Hide Empty or Landscape.',
+  ).replaceAll('{cols}', '$colCount');
 
   // 区块与字段精细排版
   String get blocksSection =>
@@ -194,6 +220,46 @@ class PrintStudioLocalizations {
   String get actionConfig => _t('actionConfig', '配置', 'Config');
   String get actionPrint => _t('actionPrint', '打印', 'Print');
   String get actionShare => _t('actionShare', '导出', 'Export');
+  String printAllMerged(int count) => _t(
+    'printAllMerged',
+    '打印全部 {count} 份（合并 PDF）',
+    'Print All {count} (Merged PDF)',
+  ).replaceAll('{count}', '$count');
+  String get printCurrentOnly =>
+      _t('printCurrentOnly', '仅打印当前单据', 'Print Current Only');
+  String exportAllMerged(int count) => _t(
+    'exportAllMerged',
+    '导出全部 {count} 份（合并 PDF）',
+    'Export All {count} (Merged PDF)',
+  ).replaceAll('{count}', '$count');
+  String get exportCurrentOnly =>
+      _t('exportCurrentOnly', '仅导出当前单据', 'Export Current Only');
+  String batchDocumentTitle(String firstTitle, int count) => _t(
+    'batchDocumentTitle',
+    '{title}等{count}份',
+    '{title} ({count} docs)',
+  )
+      .replaceAll('{title}', firstTitle)
+      .replaceAll('{count}', '$count');
+  String batchPartialTip(int succeeded, int failed) => _t(
+    'batchPartialTip',
+    '批量生成部分成功：成功 {succeeded} 份，失败 {failed} 份',
+    'Batch partially succeeded: {succeeded} succeeded, {failed} failed',
+  )
+      .replaceAll('{succeeded}', '$succeeded')
+      .replaceAll('{failed}', '$failed');
+  String batchFailedTip(int succeeded, int failed) => _t(
+    'batchFailedTip',
+    '批量生成失败：成功 {succeeded} 份，失败 {failed} 份',
+    'Batch generation failed: {succeeded} succeeded, {failed} failed',
+  )
+      .replaceAll('{succeeded}', '$succeeded')
+      .replaceAll('{failed}', '$failed');
+  String actionErrorTip(Object error) => _t(
+    'actionErrorTip',
+    '操作失败：{error}',
+    'Operation failed: {error}',
+  ).replaceAll('{error}', '$error');
   String get actionReset => _t('actionReset', '恢复默认', 'Reset');
   String get actionSave => _t('actionSave', '保存配置', 'Save Config');
   String get savedSuccessTip => _t('savedSuccessTip', '配置已保存', 'Configuration saved');

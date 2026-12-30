@@ -24,6 +24,9 @@ typedef PrintPdfPreviewBuilder =
       PrintPageSetup pageSetup,
     );
 
+/// 批量多单模式下的打印/导出范围。
+enum _BatchActionScope { all, current }
+
 /// 跨端自适应实时打印配置与预览工作台。
 ///
 /// - **宽屏（`>= 600px`）**：左侧可折叠 [LayoutConfigPanel] + 右侧真矢量 PDF 实时预览；
@@ -46,6 +49,8 @@ class PrintPreviewStudio extends StatefulWidget {
     this.onPresetChanged,
     this.onPrint,
     this.onShare,
+    this.onPrintBatch,
+    this.onShareBatch,
     this.engine = const PdfDocumentEngine(),
     this.imageLoader,
     this.localizations,
@@ -90,6 +95,22 @@ class PrintPreviewStudio extends StatefulWidget {
   onPrint;
   final FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)?
   onShare;
+
+  /// 批量多单模式下选择「打印全部 N 份（合并 PDF）」时的可选回调。
+  /// 若未提供而宿主提供了 [onPrint]，会自动将合并 PDF 字节与汇总文档透传至 [onPrint]。
+  final FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onPrintBatch;
+
+  /// 批量多单模式下选择「导出全部 N 份（合并 PDF）」时的可选回调。
+  /// 若未提供而宿主提供了 [onShare]，会自动将合并 PDF 字节与汇总文档透传至 [onShare]。
+  final FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onShareBatch;
   final PdfDocumentEngine engine;
   final PdfImageLoader? imageLoader;
   final PrintStudioLocalizations? localizations;
@@ -241,6 +262,12 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
       _selectedPresetId = _inferSelectedPresetId(_preset);
       _previewRevision++;
       _initLoadPersistedPreset();
+    } else {
+      final int maxIdx = _allDocuments.length - 1;
+      if (_currentDocIndex > maxIdx) {
+        _currentDocIndex = maxIdx < 0 ? 0 : maxIdx;
+        _previewRevision++;
+      }
     }
   }
 
@@ -413,7 +440,44 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     );
   }
 
-  Future<void> _handlePrint() async {
+  void _showSnackBarMessage(String message, {bool isError = false}) {
+    if (!mounted) return;
+    final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+      context,
+    );
+    if (messenger == null) return;
+    final ColorScheme colors = Theme.of(context).colorScheme;
+    messenger.showSnackBar(
+      SnackBar(
+        content: Text(
+          message,
+          style: isError ? TextStyle(color: colors.onErrorContainer) : null,
+        ),
+        backgroundColor: isError ? colors.errorContainer : null,
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  PrintDocument _buildBatchSummaryDocument(
+    List<PrintDocument> docs,
+    BatchPrintResult result,
+    String batchTitle,
+  ) {
+    return docs.first.copyWith(
+      id: 'batch_${docs.length}_${docs.first.id}',
+      title: batchTitle,
+      metadata: <String, Object?>{
+        ...docs.first.metadata,
+        'batchTotalCount': result.totalCount,
+        'batchSucceededIds': result.succeededIds,
+        'batchFailureCount': result.failures.length,
+        'batchStatus': result.status.name,
+      },
+    );
+  }
+
+  Future<void> _handlePrint(PrintStudioLocalizations l10n) async {
     if (_actionBusy) return;
     setState(() => _actionBusy = true);
     try {
@@ -427,6 +491,8 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
           onLayout: (PdfPageFormat _) async => bytes,
         );
       }
+    } catch (error) {
+      _showSnackBarMessage(l10n.actionErrorTip(error), isError: true);
     } finally {
       if (mounted) {
         setState(() => _actionBusy = false);
@@ -434,7 +500,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     }
   }
 
-  Future<void> _handleShare() async {
+  Future<void> _handleShare(PrintStudioLocalizations l10n) async {
     if (_actionBusy) return;
     setState(() => _actionBusy = true);
     try {
@@ -448,10 +514,201 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
           filename: '${doc.title}.pdf',
         );
       }
+    } catch (error) {
+      _showSnackBarMessage(l10n.actionErrorTip(error), isError: true);
     } finally {
       if (mounted) {
         setState(() => _actionBusy = false);
       }
+    }
+  }
+
+  Future<void> _handlePrintBatch(PrintStudioLocalizations l10n) async {
+    if (_actionBusy) return;
+    setState(() => _actionBusy = true);
+    try {
+      final List<PrintDocument> docs = _allDocuments
+          .map(_preset.applyTo)
+          .toList(growable: false);
+      final String batchTitle =
+          (widget.title != null && widget.title!.trim().isNotEmpty)
+          ? widget.title!.trim()
+          : l10n.batchDocumentTitle(docs.first.title, docs.length);
+      final BatchPrintResult result = await widget.engine.buildBatch(
+        docs,
+        imageLoader: widget.imageLoader,
+        batchTitle: batchTitle,
+      );
+
+      if (result.status == BatchPrintStatus.failed || !result.hasPdf) {
+        _showSnackBarMessage(
+          l10n.batchFailedTip(
+            result.succeededIds.length,
+            result.failures.length,
+          ),
+          isError: true,
+        );
+        return;
+      }
+
+      if (result.isPartial) {
+        _showSnackBarMessage(
+          l10n.batchPartialTip(
+            result.succeededIds.length,
+            result.failures.length,
+          ),
+        );
+      }
+
+      if (widget.onPrintBatch != null) {
+        await widget.onPrintBatch!(result, docs);
+      } else if (widget.onPrint != null) {
+        final PrintDocument summaryDoc = _buildBatchSummaryDocument(
+          docs,
+          result,
+          batchTitle,
+        );
+        await widget.onPrint!(result.pdfBytes!, summaryDoc);
+      } else {
+        await Printing.layoutPdf(
+          name: '$batchTitle.pdf',
+          onLayout: (PdfPageFormat _) async => result.pdfBytes!,
+        );
+      }
+    } catch (error) {
+      _showSnackBarMessage(l10n.actionErrorTip(error), isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _actionBusy = false);
+      }
+    }
+  }
+
+  Future<void> _handleShareBatch(PrintStudioLocalizations l10n) async {
+    if (_actionBusy) return;
+    setState(() => _actionBusy = true);
+    try {
+      final List<PrintDocument> docs = _allDocuments
+          .map(_preset.applyTo)
+          .toList(growable: false);
+      final String batchTitle =
+          (widget.title != null && widget.title!.trim().isNotEmpty)
+          ? widget.title!.trim()
+          : l10n.batchDocumentTitle(docs.first.title, docs.length);
+      final BatchPrintResult result = await widget.engine.buildBatch(
+        docs,
+        imageLoader: widget.imageLoader,
+        batchTitle: batchTitle,
+      );
+
+      if (result.status == BatchPrintStatus.failed || !result.hasPdf) {
+        _showSnackBarMessage(
+          l10n.batchFailedTip(
+            result.succeededIds.length,
+            result.failures.length,
+          ),
+          isError: true,
+        );
+        return;
+      }
+
+      if (result.isPartial) {
+        _showSnackBarMessage(
+          l10n.batchPartialTip(
+            result.succeededIds.length,
+            result.failures.length,
+          ),
+        );
+      }
+
+      if (widget.onShareBatch != null) {
+        await widget.onShareBatch!(result, docs);
+      } else if (widget.onShare != null) {
+        final PrintDocument summaryDoc = _buildBatchSummaryDocument(
+          docs,
+          result,
+          batchTitle,
+        );
+        await widget.onShare!(result.pdfBytes!, summaryDoc);
+      } else {
+        await Printing.sharePdf(
+          bytes: result.pdfBytes!,
+          filename: '$batchTitle.pdf',
+        );
+      }
+    } catch (error) {
+      _showSnackBarMessage(l10n.actionErrorTip(error), isError: true);
+    } finally {
+      if (mounted) {
+        setState(() => _actionBusy = false);
+      }
+    }
+  }
+
+  List<PopupMenuEntry<_BatchActionScope>> _buildBatchMenuItems({
+    required bool isPrint,
+    required PrintStudioLocalizations l10n,
+    required Color brandBlue,
+  }) {
+    final int count = _allDocuments.length;
+    return <PopupMenuEntry<_BatchActionScope>>[
+      PopupMenuItem<_BatchActionScope>(
+        value: _BatchActionScope.all,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            Icon(
+              isPrint ? Icons.print_outlined : Icons.library_books_outlined,
+              size: 18,
+              color: brandBlue,
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                isPrint
+                    ? l10n.printAllMerged(count)
+                    : l10n.exportAllMerged(count),
+                style: const TextStyle(fontWeight: FontWeight.w600),
+              ),
+            ),
+          ],
+        ),
+      ),
+      PopupMenuItem<_BatchActionScope>(
+        value: _BatchActionScope.current,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            const Icon(Icons.description_outlined, size: 18),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                isPrint ? l10n.printCurrentOnly : l10n.exportCurrentOnly,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ];
+  }
+
+  void _onBatchScopeSelected(
+    _BatchActionScope scope, {
+    required bool isPrint,
+    required PrintStudioLocalizations l10n,
+  }) {
+    if (isPrint) {
+      unawaited(
+        scope == _BatchActionScope.all
+            ? _handlePrintBatch(l10n)
+            : _handlePrint(l10n),
+      );
+    } else {
+      unawaited(
+        scope == _BatchActionScope.all
+            ? _handleShareBatch(l10n)
+            : _handleShare(l10n),
+      );
     }
   }
 
@@ -608,32 +865,173 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                         ),
                       ),
               if (isWide) ...<Widget>[
-                if (showActionLabels)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 6),
-                    child: Tooltip(
-                      message: l10n.actionShare,
-                      child: OutlinedButton.icon(
-                        onPressed: _actionBusy ? null : _handleShare,
-                        icon: const Icon(Icons.download_outlined, size: 17),
-                        label: Text(l10n.actionExportPdf),
+                if (_allDocuments.length > 1) ...<Widget>[
+                  if (showActionLabels)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: PopupMenuButton<_BatchActionScope>(
+                        enabled: !_actionBusy,
+                        tooltip: l10n.actionShare,
+                        onSelected: (_BatchActionScope scope) =>
+                            _onBatchScopeSelected(
+                              scope,
+                              isPrint: false,
+                              l10n: l10n,
+                            ),
+                        itemBuilder: (BuildContext _) => _buildBatchMenuItems(
+                          isPrint: false,
+                          l10n: l10n,
+                          brandBlue: isDark
+                              ? const Color(0xFF60A5FA)
+                              : const Color(0xFF2F6BFF),
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 14,
+                            vertical: 8,
+                          ),
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(20),
+                            border: Border.all(
+                              color: theme.colorScheme.outline,
+                            ),
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: <Widget>[
+                              Icon(
+                                Icons.download_outlined,
+                                size: 17,
+                                color: _actionBusy
+                                    ? theme.disabledColor
+                                    : theme.colorScheme.primary,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                l10n.actionExportPdf,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: _actionBusy
+                                      ? theme.disabledColor
+                                      : theme.colorScheme.primary,
+                                ),
+                              ),
+                              const SizedBox(width: 2),
+                              Icon(
+                                Icons.arrow_drop_down,
+                                size: 18,
+                                color: _actionBusy
+                                    ? theme.disabledColor
+                                    : theme.colorScheme.primary,
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    )
+                  else
+                    PopupMenuButton<_BatchActionScope>(
+                      enabled: !_actionBusy,
+                      tooltip: l10n.actionShare,
+                      icon: const Icon(Icons.ios_share),
+                      onSelected: (_BatchActionScope scope) =>
+                          _onBatchScopeSelected(
+                            scope,
+                            isPrint: false,
+                            l10n: l10n,
+                          ),
+                      itemBuilder: (BuildContext _) => _buildBatchMenuItems(
+                        isPrint: false,
+                        l10n: l10n,
+                        brandBlue: isDark
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF2F6BFF),
                       ),
                     ),
-                  )
-                else
-                  IconButton(
-                    tooltip: l10n.actionShare,
-                    icon: const Icon(Icons.ios_share),
-                    onPressed: _actionBusy ? null : _handleShare,
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: PopupMenuButton<_BatchActionScope>(
+                      enabled: !_actionBusy,
+                      tooltip: l10n.actionPrint,
+                      onSelected: (_BatchActionScope scope) =>
+                          _onBatchScopeSelected(
+                            scope,
+                            isPrint: true,
+                            l10n: l10n,
+                          ),
+                      itemBuilder: (BuildContext _) => _buildBatchMenuItems(
+                        isPrint: true,
+                        l10n: l10n,
+                        brandBlue: isDark
+                            ? const Color(0xFF60A5FA)
+                            : const Color(0xFF2F6BFF),
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 14,
+                          vertical: 8,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _actionBusy
+                              ? theme.disabledColor
+                              : theme.colorScheme.primary,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: <Widget>[
+                            Icon(
+                              Icons.print,
+                              size: 18,
+                              color: theme.colorScheme.onPrimary,
+                            ),
+                            const SizedBox(width: 6),
+                            Text(
+                              l10n.actionPrint,
+                              style: theme.textTheme.labelLarge?.copyWith(
+                                color: theme.colorScheme.onPrimary,
+                              ),
+                            ),
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.arrow_drop_down,
+                              size: 18,
+                              color: theme.colorScheme.onPrimary,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                   ),
-                Padding(
-                  padding: const EdgeInsets.only(right: 10),
-                  child: FilledButton.icon(
-                    onPressed: _actionBusy ? null : _handlePrint,
-                    icon: const Icon(Icons.print, size: 18),
-                    label: Text(l10n.actionPrint),
+                ] else ...<Widget>[
+                  if (showActionLabels)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      child: Tooltip(
+                        message: l10n.actionShare,
+                        child: OutlinedButton.icon(
+                          onPressed: _actionBusy
+                              ? null
+                              : () => _handleShare(l10n),
+                          icon: const Icon(Icons.download_outlined, size: 17),
+                          label: Text(l10n.actionExportPdf),
+                        ),
+                      ),
+                    )
+                  else
+                    IconButton(
+                      tooltip: l10n.actionShare,
+                      icon: const Icon(Icons.ios_share),
+                      onPressed: _actionBusy ? null : () => _handleShare(l10n),
+                    ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 10),
+                    child: FilledButton.icon(
+                      onPressed: _actionBusy ? null : () => _handlePrint(l10n),
+                      icon: const Icon(Icons.print, size: 18),
+                      label: Text(l10n.actionPrint),
+                    ),
                   ),
-                ),
+                ],
               ],
             ],
           ),
@@ -814,12 +1212,11 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                     Flexible(
                       child: Text(
                         isSampled
-                            ? (l10n.isEnglish
-                                ? 'Showing first ${widget.previewMaxTableRows} of $totalRows rows for fast preview; Print/Export outputs all $totalRows rows.'
-                                : '明细共 $totalRows 行，实时预览已抽样前 ${widget.previewMaxTableRows} 行；打印/导出将输出完整 $totalRows 行')
-                            : (l10n.isEnglish
-                                ? 'Previewing all $totalRows rows.'
-                                : '当前正在预览全部 $totalRows 行明细'),
+                            ? l10n.largeTableSampledBanner(
+                                widget.previewMaxTableRows!,
+                                totalRows,
+                              )
+                            : l10n.largeTableAllRowsBanner(totalRows),
                         style: theme.textTheme.bodySmall?.copyWith(
                           color: brandBlue,
                         ),
@@ -864,12 +1261,12 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                   children: <Widget>[
                     Icon(Icons.table_chart_outlined, size: 15, color: brandBlue),
                     const SizedBox(width: 6),
-                    Text(
-                      l10n.isEnglish
-                          ? 'Wide table ($maxCols cols): try Hide Empty or Landscape.'
-                          : '明细共 $maxCols 列，建议隐藏空列或切换横向打印',
-                      style: theme.textTheme.bodySmall?.copyWith(
-                        color: brandBlue,
+                    Flexible(
+                      child: Text(
+                        l10n.wideTableHintBanner(maxCols),
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: brandBlue,
+                        ),
                       ),
                     ),
                   ],
@@ -957,50 +1354,156 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
               const SizedBox(width: 6),
             ],
             Expanded(
-              child: OutlinedButton(
-                style: OutlinedButton.styleFrom(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                ),
-                onPressed: _actionBusy ? null : _handleShare,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    const Icon(Icons.ios_share, size: 16),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        l10n.actionShare,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              child: _allDocuments.length > 1
+                  ? PopupMenuButton<_BatchActionScope>(
+                      enabled: !_actionBusy,
+                      tooltip: l10n.actionShare,
+                      onSelected: (_BatchActionScope scope) =>
+                          _onBatchScopeSelected(
+                            scope,
+                            isPrint: false,
+                            l10n: l10n,
+                          ),
+                      itemBuilder: (BuildContext _) => _buildBatchMenuItems(
+                        isPrint: false,
+                        l10n: l10n,
+                        brandBlue: brandBlue,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(20),
+                          border: Border.all(
+                            color: theme.colorScheme.outline,
+                          ),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            Icon(
+                              Icons.ios_share,
+                              size: 16,
+                              color: _actionBusy
+                                  ? theme.disabledColor
+                                  : theme.colorScheme.primary,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                l10n.actionShare,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: _actionBusy
+                                      ? theme.disabledColor
+                                      : theme.colorScheme.primary,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : OutlinedButton(
+                      style: OutlinedButton.styleFrom(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                      ),
+                      onPressed: _actionBusy ? null : () => _handleShare(l10n),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          const Icon(Icons.ios_share, size: 16),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              l10n.actionShare,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
             ),
             const SizedBox(width: 6),
             Expanded(
-              child: FilledButton(
-                style: FilledButton.styleFrom(
-                  backgroundColor: brandBlue,
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 10),
-                ),
-                onPressed: _actionBusy ? null : _handlePrint,
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: <Widget>[
-                    const Icon(Icons.print, size: 16),
-                    const SizedBox(width: 4),
-                    Flexible(
-                      child: Text(
-                        l10n.actionPrint,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+              child: _allDocuments.length > 1
+                  ? PopupMenuButton<_BatchActionScope>(
+                      enabled: !_actionBusy,
+                      tooltip: l10n.actionPrint,
+                      onSelected: (_BatchActionScope scope) =>
+                          _onBatchScopeSelected(
+                            scope,
+                            isPrint: true,
+                            l10n: l10n,
+                          ),
+                      itemBuilder: (BuildContext _) => _buildBatchMenuItems(
+                        isPrint: true,
+                        l10n: l10n,
+                        brandBlue: brandBlue,
+                      ),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _actionBusy ? theme.disabledColor : brandBlue,
+                          borderRadius: BorderRadius.circular(20),
+                        ),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: <Widget>[
+                            const Icon(
+                              Icons.print,
+                              size: 16,
+                              color: Colors.white,
+                            ),
+                            const SizedBox(width: 4),
+                            Flexible(
+                              child: Text(
+                                l10n.actionPrint,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelLarge?.copyWith(
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    )
+                  : FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: brandBlue,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 10,
+                        ),
+                      ),
+                      onPressed: _actionBusy ? null : () => _handlePrint(l10n),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: <Widget>[
+                          const Icon(Icons.print, size: 16),
+                          const SizedBox(width: 4),
+                          Flexible(
+                            child: Text(
+                              l10n.actionPrint,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  ],
-                ),
-              ),
             ),
           ],
         ),
@@ -1023,6 +1526,16 @@ Future<void> showPrintPreviewStudio(
   ValueChanged<PrintLayoutPreset>? onPresetChanged,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onPrint,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onShare,
+  FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onPrintBatch,
+  FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onShareBatch,
   PdfDocumentEngine engine = const PdfDocumentEngine(),
   PdfImageLoader? imageLoader,
   PrintStudioLocalizations? localizations,
@@ -1044,6 +1557,8 @@ Future<void> showPrintPreviewStudio(
         onPresetChanged: onPresetChanged,
         onPrint: onPrint,
         onShare: onShare,
+        onPrintBatch: onPrintBatch,
+        onShareBatch: onShareBatch,
         engine: engine,
         imageLoader: imageLoader,
         localizations: localizations,
@@ -1071,6 +1586,16 @@ Future<void> showBatchPrintPreviewStudio(
   ValueChanged<PrintLayoutPreset>? onPresetChanged,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onPrint,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onShare,
+  FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onPrintBatch,
+  FutureOr<void> Function(
+    BatchPrintResult result,
+    List<PrintDocument> documents,
+  )?
+  onShareBatch,
   PdfDocumentEngine engine = const PdfDocumentEngine(),
   PdfImageLoader? imageLoader,
   PrintStudioLocalizations? localizations,
@@ -1095,6 +1620,8 @@ Future<void> showBatchPrintPreviewStudio(
         onPresetChanged: onPresetChanged,
         onPrint: onPrint,
         onShare: onShare,
+        onPrintBatch: onPrintBatch,
+        onShareBatch: onShareBatch,
         engine: engine,
         imageLoader: imageLoader,
         localizations: localizations,

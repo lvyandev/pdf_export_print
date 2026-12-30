@@ -413,5 +413,73 @@ void main() {
       expect(savedPreset?.id, 'tpl_a');
       expect(store.containsKey('form_bridge_pref'), isTrue);
     });
+
+    testWidgets('openBatchPrintPreview passes through onPrintBatch & onShareBatch callbacks', (
+      WidgetTester tester,
+    ) async {
+      final JunnyFormSchema schema = buildOrderSchema();
+      BatchPrintResult? sharedBatchResult;
+      List<PrintDocument>? sharedBatchDocs;
+
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (BuildContext context) {
+              return Scaffold(
+                body: ElevatedButton(
+                  onPressed: () {
+                    schema.openBatchPrintPreview(
+                      context,
+                      records: <Map<String, dynamic>>[
+                        buildSampleData(),
+                        <String, dynamic>{
+                          ...buildSampleData(),
+                          'id': 'PO-2026-002',
+                          'docNo': 'CG-2026-002',
+                        },
+                      ],
+                      theme: offlineTestTheme(),
+                      localizations: const PrintStudioLocalizations.zh(),
+                      onShareBatch: (
+                        BatchPrintResult result,
+                        List<PrintDocument> docs,
+                      ) {
+                        sharedBatchResult = result;
+                        sharedBatchDocs = docs;
+                      },
+                      previewBuilder: (
+                        BuildContext _,
+                        Future<Uint8List> Function() _,
+                        PrintDocument doc,
+                        PrintPageSetup _,
+                      ) => Center(child: Text('BATCH_BRIDGE:${doc.id}')),
+                    );
+                  },
+                  child: const Text('启动批量桥接预览'),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('启动批量桥接预览'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('导出 PDF'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('导出全部 2 份（合并 PDF）'));
+      await tester.pumpAndSettle();
+
+      expect(sharedBatchResult, isNotNull);
+      expect(sharedBatchResult!.isComplete, isTrue);
+      expect(sharedBatchResult!.succeededIds, <String>['PO-2026-001', 'PO-2026-002']);
+      expect(sharedBatchDocs?.length, 2);
+      expect(String.fromCharCodes(sharedBatchResult!.pdfBytes!.take(5)), '%PDF-');
+    });
   });
 }

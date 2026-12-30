@@ -403,6 +403,9 @@ class HtmlTemplateCompiler {
       if (node is! dom.Element) continue;
 
       final String tag = (node.localName ?? '').toLowerCase();
+      if (_ignoredNonContentTags.contains(tag)) {
+        continue;
+      }
       final Map<String, String> style = _parseInlineStyle(
         node.attributes['style'],
       );
@@ -552,6 +555,19 @@ class HtmlTemplateCompiler {
             ),
           );
         }
+        continue;
+      }
+
+      if (_hasBlockChildren(node)) {
+        flushLooseSpans();
+        blocks.addAll(
+          _compileNodes(
+            node.nodes,
+            state,
+            rowScope: rowScope,
+            insideTableCell: insideTableCell,
+          ),
+        );
         continue;
       }
 
@@ -833,9 +849,7 @@ class HtmlTemplateCompiler {
       }
       colCursor += colSpan;
 
-      final bool cellHasNestedTable = cellEl.children.any(
-        (dom.Element c) => (c.localName ?? '').toLowerCase() == 'table',
-      );
+      final bool cellHasNestedTable = cellEl.querySelector('table') != null;
 
       if (cellHasNestedTable) {
         final List<PrintBlock> nested = _compileNodes(
@@ -1050,6 +1064,20 @@ class HtmlTemplateCompiler {
     return null;
   }
 
+  static const Set<String> _ignoredNonContentTags = <String>{
+    'script',
+    'style',
+    'head',
+    'meta',
+    'link',
+    'title',
+    'noscript',
+    'template',
+    'iframe',
+    'object',
+    'embed',
+  };
+
   /// 对内联容器（p/h1..h6/td/th/li/span）完成函数求值、占位符替换和富文本 span 提取。
   _InlineResult _compileInlineContainer(
     dom.Element element,
@@ -1063,6 +1091,11 @@ class HtmlTemplateCompiler {
     String? inheritedColorHex,
     String? inheritedBgHex,
   }) {
+    final String rootTag = (element.localName ?? '').toLowerCase();
+    if (_ignoredNonContentTags.contains(rootTag)) {
+      return const _InlineResult(<PrintRichSpan>[]);
+    }
+
     // 先把本节点 HTML 内的 5 大函数和 <span data-tag="..."> 替换成求值后的文本，再遍历内联样式树
     final String evaluatedHtml = _evaluateHtmlExpressions(
       element.innerHtml,
@@ -1118,6 +1151,9 @@ class HtmlTemplateCompiler {
         }
         if (node is! dom.Element) continue;
         final String tag = (node.localName ?? '').toLowerCase();
+        if (_ignoredNonContentTags.contains(tag)) {
+          continue;
+        }
         if (tag == 'br') {
           spans.add(const PrintRichSpan(text: '\n'));
           continue;
@@ -1456,7 +1492,7 @@ class HtmlTemplateCompiler {
 
     void addUrl(String rawUrl, {String? name}) {
       final String trimmed = rawUrl.trim();
-      if (trimmed.isEmpty) return;
+      if (trimmed.isEmpty || !_isAllowedImageSrc(trimmed)) return;
       final String resolvedUrl = _resolveUrl(trimmed, baseUrl);
       images.add(
         PrintImageSource.url(
@@ -1502,7 +1538,7 @@ class HtmlTemplateCompiler {
     HtmlTemplateCompileContext context,
   ) {
     final String? src = img.attributes['src']?.trim();
-    if (src == null || src.isEmpty) return null;
+    if (src == null || src.isEmpty || !_isAllowedImageSrc(src)) return null;
     final Map<String, String> st = _parseInlineStyle(img.attributes['style']);
     final double? width = _parseCssSizePt(st['width'] ?? img.attributes['width']);
     final double? height =
@@ -1513,6 +1549,32 @@ class HtmlTemplateCompiler {
       height: height,
       altText: img.attributes['alt'],
     );
+  }
+
+  static final RegExp _uriSchemePattern = RegExp(r'^[a-z][a-z0-9+.-]*:');
+
+  static bool _isAllowedImageSrc(String rawSrc) {
+    final String cleaned =
+        rawSrc.replaceAll(RegExp(r'[\x00-\x20]+'), '').toLowerCase();
+    if (cleaned.isEmpty) return false;
+    if (cleaned.startsWith('http://') ||
+        cleaned.startsWith('https://') ||
+        cleaned.startsWith('data:image/') ||
+        cleaned.startsWith('assets/') ||
+        cleaned.startsWith('packages/')) {
+      return true;
+    }
+    if (cleaned.startsWith('javascript:') ||
+        cleaned.startsWith('vbscript:') ||
+        cleaned.startsWith('file:') ||
+        cleaned.startsWith('data:')) {
+      return false;
+    }
+    // 阻断其他未知显式 URI scheme（遵循 RFC 3986），允许相对路径
+    if (_uriSchemePattern.hasMatch(cleaned)) {
+      return false;
+    }
+    return true;
   }
 
   String _resolveUrl(String url, String? baseUrl) {

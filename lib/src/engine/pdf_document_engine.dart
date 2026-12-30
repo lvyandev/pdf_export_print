@@ -1,12 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
-import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../ir/print_block.dart';
+import '../ir/print_cell.dart';
 import '../ir/print_document.dart';
 import '../ir/print_page_chrome.dart';
 import '../ir/print_page_setup.dart';
@@ -46,13 +47,13 @@ class PdfDocumentEngine {
     final PdfImageLoader loader = imageLoader ?? PdfImageLoader();
     try {
       await _ensureFontsForTheme(document.theme);
-      final Map<String, Uint8List> resolvedImages = await _prefetchDocumentImages(
-        document,
-        loader,
-      );
+      final ({PrintDocument document, Map<String, Uint8List> images}) prepared =
+          await _prepareDocumentAssets(document, loader);
+      final PrintDocument preparedDoc = prepared.document;
+      final Map<String, Uint8List> resolvedImages = prepared.images;
 
-      if (_shouldUseIsolate(document)) {
-        final PrintDocument sendableDoc = document.copyWith(
+      if (_shouldUseIsolate(preparedDoc)) {
+        final PrintDocument sendableDoc = preparedDoc.copyWith(
           metadata: const <String, Object?>{},
         );
         final Uint8List? regularBytes = PdfFontRegistry.cachedRegularBytes;
@@ -79,10 +80,10 @@ class PdfDocumentEngine {
       }
 
       final pw.Document pdf = pw.Document(
-        title: document.title,
-        creator: 'pdf_export_print 1.3.1',
+        title: preparedDoc.title,
+        creator: 'pdf_export_print 1.4.0',
       );
-      _appendDocumentPages(pdf, document, resolvedImages);
+      _appendDocumentPages(pdf, preparedDoc, resolvedImages);
       return await pdf.save();
     } finally {
       if (ownsLoader) {
@@ -135,7 +136,7 @@ class PdfDocumentEngine {
     );
     final pw.Document pdf = pw.Document(
       title: document.title,
-      creator: 'pdf_export_print 1.3.0',
+      creator: 'pdf_export_print 1.4.0',
     );
     workerEngine._appendDocumentPages(
       pdf,
@@ -148,7 +149,7 @@ class PdfDocumentEngine {
     return pdf.save();
   }
 
-  /// 批量构建多份单据并合并为多页 PDF（严格免疫 IO-05：逐单隔离异常，明确返回 `complete`/`partial`/`failed`）。
+  /// 批量构建多份单据并合并为多页 PDF（严格免疫 IO-05：正常批次乐观单趟直出、异常自动精准降级逐单隔离，明确返回 `complete`/`partial`/`failed`）。
   Future<BatchPrintResult> buildBatch(
     List<PrintDocument> documents, {
     PdfImageLoader? imageLoader,
@@ -166,13 +167,15 @@ class PdfDocumentEngine {
 
     final bool ownsLoader = imageLoader == null;
     final PdfImageLoader loader = imageLoader ?? PdfImageLoader();
-    final List<String> succeededIds = <String>[];
     final List<BatchPrintItemFailure> failures = <BatchPrintItemFailure>[];
-    final List<({PrintDocument doc, Map<String, Uint8List> images})> validDocs =
-        <({PrintDocument doc, Map<String, Uint8List> images})>[];
+    final List<
+      ({int index, PrintDocument doc, Map<String, Uint8List> images})
+    >
+    candidates =
+        <({int index, PrintDocument doc, Map<String, Uint8List> images})>[];
 
     try {
-      // 逐单隔离校验与预试渲染，确保任意单条异常不会污染或静默吞掉整批状态
+      // 1. 逐单做结构化校验并预取图片与 Logo 纸面适配
       for (int i = 0; i < documents.length; i++) {
         final PrintDocument doc = documents[i];
         try {
@@ -180,18 +183,13 @@ class PdfDocumentEngine {
             throw StateError('文档 "${doc.title}" (${doc.id}) 不包含任何可见打印区块');
           }
           await _ensureFontsForTheme(doc.theme);
-          final Map<String, Uint8List> images = await _prefetchDocumentImages(
-            doc,
-            loader,
-          );
-
-          // 独立试构建验证本单不会触发排版/分页异常
-          final pw.Document probe = pw.Document(title: doc.title);
-          _appendDocumentPages(probe, doc, images);
-          await probe.save();
-
-          validDocs.add((doc: doc, images: images));
-          succeededIds.add(doc.id);
+          final ({PrintDocument document, Map<String, Uint8List> images})
+          prepared = await _prepareDocumentAssets(doc, loader);
+          candidates.add((
+            index: i,
+            doc: prepared.document,
+            images: prepared.images,
+          ));
         } catch (error, stackTrace) {
           failures.add(
             BatchPrintItemFailure(
@@ -205,7 +203,7 @@ class PdfDocumentEngine {
         }
       }
 
-      if (validDocs.isEmpty) {
+      if (candidates.isEmpty) {
         return BatchPrintResult(
           status: BatchPrintStatus.failed,
           totalCount: documents.length,
@@ -215,24 +213,92 @@ class PdfDocumentEngine {
         );
       }
 
-      final pw.Document merged = pw.Document(
-        title: batchTitle,
-        creator: 'pdf_export_print 1.3.1',
-      );
-      for (final entry in validDocs) {
-        _appendDocumentPages(merged, entry.doc, entry.images);
-      }
-      final Uint8List pdfBytes = await merged.save();
+      // 2. 乐观快路径：一次性写入 merged 并执行单次 save()，避免正常批次双倍渲染
+      try {
+        final pw.Document merged = pw.Document(
+          title: batchTitle,
+          creator: 'pdf_export_print 1.4.0',
+        );
+        for (final entry in candidates) {
+          _appendDocumentPages(merged, entry.doc, entry.images);
+        }
+        final Uint8List pdfBytes = await merged.save();
+        final List<String> succeededIds = candidates
+            .map((e) => e.doc.id)
+            .toList(growable: false);
 
-      return BatchPrintResult(
-        status: failures.isEmpty
-            ? BatchPrintStatus.complete
-            : BatchPrintStatus.partial,
-        totalCount: documents.length,
-        succeededIds: List<String>.unmodifiable(succeededIds),
-        failures: List<BatchPrintItemFailure>.unmodifiable(failures),
-        pdfBytes: pdfBytes,
-      );
+        return BatchPrintResult(
+          status: failures.isEmpty
+              ? BatchPrintStatus.complete
+              : BatchPrintStatus.partial,
+          totalCount: documents.length,
+          succeededIds: List<String>.unmodifiable(succeededIds),
+          failures: List<BatchPrintItemFailure>.unmodifiable(failures),
+          pdfBytes: pdfBytes,
+        );
+      } catch (_) {
+        // 3. 故障精准隔离降级：逐单 probe.save() 定位并剔除故障单据，确保 IO-05 不变量
+        final List<
+          ({int index, PrintDocument doc, Map<String, Uint8List> images})
+        >
+        healthyDocs =
+            <({int index, PrintDocument doc, Map<String, Uint8List> images})>[];
+        final List<String> succeededIds = <String>[];
+
+        for (final entry in candidates) {
+          try {
+            final pw.Document probe = pw.Document(title: entry.doc.title);
+            _appendDocumentPages(probe, entry.doc, entry.images);
+            await probe.save();
+            healthyDocs.add(entry);
+            succeededIds.add(entry.doc.id);
+          } catch (error, stackTrace) {
+            failures.add(
+              BatchPrintItemFailure(
+                documentId: entry.doc.id,
+                title: entry.doc.title,
+                index: entry.index,
+                error: error,
+                stackTrace: stackTrace,
+              ),
+            );
+          }
+        }
+
+        failures.sort(
+          (BatchPrintItemFailure a, BatchPrintItemFailure b) =>
+              a.index.compareTo(b.index),
+        );
+
+        if (healthyDocs.isEmpty) {
+          return BatchPrintResult(
+            status: BatchPrintStatus.failed,
+            totalCount: documents.length,
+            succeededIds: const <String>[],
+            failures: List<BatchPrintItemFailure>.unmodifiable(failures),
+            pdfBytes: null,
+          );
+        }
+
+        final pw.Document mergedHealthy = pw.Document(
+          title: batchTitle,
+          creator: 'pdf_export_print 1.4.0',
+        );
+        for (final entry in healthyDocs) {
+          _appendDocumentPages(mergedHealthy, entry.doc, entry.images);
+        }
+        final Uint8List pdfBytes = await mergedHealthy.save();
+
+        return BatchPrintResult(
+          status: failures.isEmpty
+              ? BatchPrintStatus.complete
+              : BatchPrintStatus.partial,
+          totalCount: documents.length,
+          succeededIds: List<String>.unmodifiable(succeededIds),
+          failures: List<BatchPrintItemFailure>.unmodifiable(failures),
+          pdfBytes: pdfBytes,
+        );
+      }
     } finally {
       if (ownsLoader) {
         loader.dispose();
@@ -246,7 +312,8 @@ class PdfDocumentEngine {
     );
   }
 
-  Future<Map<String, Uint8List>> _prefetchDocumentImages(
+  Future<({PrintDocument document, Map<String, Uint8List> images})>
+  _prepareDocumentAssets(
     PrintDocument document,
     PdfImageLoader loader,
   ) async {
@@ -264,63 +331,102 @@ class PdfDocumentEngine {
         map[url] = bytes;
       }
     }
-    // 对抬头透明白底 PNG Logo（如深色侧边栏反白徽标）自动适配深色墨迹，防止在白纸 PDF 上隐身
-    for (final PrintBlock block in document.visibleBlocks) {
-      if (block is PrintHeaderBlock && block.logo != null) {
-        final String? logoUrl = block.logo!.url?.trim();
-        if (logoUrl != null && logoUrl.isNotEmpty && map.containsKey(logoUrl)) {
-          final Uint8List? adapted = await _adaptWhiteTransparentLogoForPaper(
-            map[logoUrl]!,
+
+    // 对抬头透明白底 PNG Logo（URL 与内存字节两种来源）自动适配深墨色，全端一致不隐身
+    bool blocksUpdated = false;
+    final List<PrintBlock> updatedBlocks = List<PrintBlock>.of(document.blocks);
+    for (int i = 0; i < updatedBlocks.length; i++) {
+      final PrintBlock block = updatedBlocks[i];
+      if (!block.visible || block is! PrintHeaderBlock || block.logo == null) {
+        continue;
+      }
+      final PrintImageSource logo = block.logo!;
+      if (logo.bytes != null && logo.bytes!.isNotEmpty) {
+        final Uint8List? adapted = await adaptWhiteTransparentLogoForPaper(
+          logo.bytes!,
+        );
+        if (adapted != null && adapted.isNotEmpty) {
+          updatedBlocks[i] = block.copyWith(
+            logo: PrintImageSource(
+              url: logo.url,
+              bytes: adapted,
+              name: logo.name,
+              width: logo.width,
+              height: logo.height,
+              altText: logo.altText,
+            ),
           );
-          if (adapted != null && adapted.isNotEmpty) {
-            map[logoUrl] = adapted;
-          }
+          blocksUpdated = true;
+        }
+        continue;
+      }
+
+      final String? logoUrl = logo.url?.trim();
+      if (logoUrl != null && logoUrl.isNotEmpty && map.containsKey(logoUrl)) {
+        final Uint8List? adapted = await adaptWhiteTransparentLogoForPaper(
+          map[logoUrl]!,
+        );
+        if (adapted != null && adapted.isNotEmpty) {
+          map[logoUrl] = adapted;
         }
       }
     }
-    return map;
+
+    return (
+      document: blocksUpdated
+          ? document.copyWith(blocks: updatedBlocks)
+          : document,
+      images: map,
+    );
   }
 
+  /// 纯 Dart（基于 `package:pdf` 的 [PdfRasterBase]，零 `dart:ui` 依赖，Web CanvasKit/Wasm/Native/Isolate 全端一致）
   /// 检测透明背景的纯白/极浅色 PNG 徽标并将其非透明像素转为纸面清晰深墨色（#1E293B），
-  /// 保留完整抗锯齿 Alpha 通道；普通彩色/深色 Logo 原样返回零改动。
-  static Future<Uint8List?> _adaptWhiteTransparentLogoForPaper(
+  /// 保留完整抗锯齿 Alpha 通道；普通彩色/深色 Logo 原样返回 `null`。
+  @visibleForTesting
+  static Future<Uint8List?> adaptWhiteTransparentLogoForPaper(
     Uint8List bytes,
   ) async {
-    // 仅处理 PNG（魔数 89 50 4E 47）
-    if (bytes.length < 8 ||
+    // 1. 检查 PNG 魔数（89 50 4E 47）与 IHDR 尺寸防炸弹检查（<= 2048×2048）
+    if (bytes.length < 24 ||
         bytes[0] != 0x89 ||
         bytes[1] != 0x50 ||
         bytes[2] != 0x4E ||
-        bytes[3] != 0x47) {
+        bytes[3] != 0x47 ||
+        bytes[12] != 0x49 ||
+        bytes[13] != 0x48 ||
+        bytes[14] != 0x44 ||
+        bytes[15] != 0x52) {
       return null;
     }
-    ui.Codec? codec;
-    ui.Image? image;
-    ui.Image? recoloredImage;
+    final ByteData ihdr = ByteData.sublistView(bytes, 16, 24);
+    final int ihdrWidth = ihdr.getUint32(0, Endian.big);
+    final int ihdrHeight = ihdr.getUint32(4, Endian.big);
+    if (ihdrWidth <= 0 ||
+        ihdrHeight <= 0 ||
+        ihdrWidth * ihdrHeight > 2048 * 2048) {
+      return null;
+    }
+
     try {
-      codec = await ui.instantiateImageCodec(bytes);
-      final ui.FrameInfo frame = await codec.getNextFrame();
-      image = frame.image;
-      final int width = image.width;
-      final int height = image.height;
-      if (width <= 0 || height <= 0 || width * height > 2048 * 2048) {
-        return null;
-      }
-      final ByteData? rgbaData = await image.toByteData(
-        format: ui.ImageByteFormat.rawRgba,
-      );
-      if (rgbaData == null) {
-        return null;
-      }
-      final Uint8List pixels = rgbaData.buffer.asUint8List(
-        rgbaData.offsetInBytes,
-        rgbaData.lengthInBytes,
-      );
+      // 2. 纯 Dart 解码 RGBA 像素（4 字节/像素）
+      final PdfRasterBase raster = PdfRasterBase.fromPng(bytes);
+      final int width = raster.width;
+      final int height = raster.height;
       final int totalPixels = width * height;
+      if (width <= 0 ||
+          height <= 0 ||
+          totalPixels > 2048 * 2048 ||
+          raster.pixels.length < totalPixels * 4) {
+        return null;
+      }
+
+      final Uint8List pixels = raster.pixels;
       int transparentCount = 0;
       int opaqueCount = 0;
       double lumSum = 0;
-      for (int i = 0; i < pixels.length; i += 4) {
+      final int byteLen = totalPixels * 4;
+      for (int i = 0; i < byteLen; i += 4) {
         final int a = pixels[i + 3];
         if (a < 20) {
           transparentCount++;
@@ -334,44 +440,28 @@ class PdfDocumentEngine {
       if (opaqueCount == 0) {
         return null;
       }
+
       final double transparentRatio = transparentCount / totalPixels;
       final double avgLum = lumSum / opaqueCount;
       if (transparentRatio < 0.18 || avgLum < 235.0) {
         return null;
       }
-      final Uint8List recolored = Uint8List.fromList(pixels);
-      for (int i = 0; i < recolored.length; i += 4) {
+
+      // 3. 保留原始 Alpha 通道，将非透明像素 RGB 重染为深墨色 #1E293B
+      final Uint8List recolored = Uint8List.fromList(
+        Uint8List.sublistView(pixels, 0, byteLen),
+      );
+      for (int i = 0; i < byteLen; i += 4) {
         if (recolored[i + 3] > 0) {
           recolored[i] = 0x1E;
           recolored[i + 1] = 0x29;
           recolored[i + 2] = 0x3B;
         }
       }
-      final Completer<ui.Image> completer = Completer<ui.Image>();
-      ui.decodeImageFromPixels(
-        recolored,
-        width,
-        height,
-        ui.PixelFormat.rgba8888,
-        completer.complete,
-      );
-      recoloredImage = await completer.future;
-      final ByteData? pngOut = await recoloredImage.toByteData(
-        format: ui.ImageByteFormat.png,
-      );
-      if (pngOut == null) {
-        return null;
-      }
-      return pngOut.buffer.asUint8List(
-        pngOut.offsetInBytes,
-        pngOut.lengthInBytes,
-      );
+
+      return await PdfRasterBase(width, height, true, recolored).toPng();
     } catch (_) {
       return null;
-    } finally {
-      recoloredImage?.dispose();
-      image?.dispose();
-      codec?.dispose();
     }
   }
 

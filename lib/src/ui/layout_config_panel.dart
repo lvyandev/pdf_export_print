@@ -793,7 +793,7 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                 brandBlue: brandBlue,
                 onChanged: (bool v) {
                   final String text = _watermarkController.text.trim().isEmpty
-                      ? '内部单据 · 严禁外传'
+                      ? l10n.defaultWatermarkText
                       : _watermarkController.text.trim();
                   if (_watermarkController.text.trim().isEmpty && v) {
                     _watermarkController.text = text;

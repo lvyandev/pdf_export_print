@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.4.0] - 2026-12-30
+
+### 🚀 批量合并打印/导出闭环 + 全端纯 Dart Logo 纸面适配 + HTML 编译器加固与套打偏移校准
+- **批量多单据工作台真正支持打印/导出全部合并 PDF（`PrintPreviewStudio` + `PdfDocumentEngine.buildBatch`）**：
+  - `PrintPreviewStudio`、`showPrintPreviewStudio` 与 `showBatchPrintPreviewStudio` 新增可选 `onPrintBatch` / `onShareBatch` 回调（100% 向后兼容 `onPrint` / `onShare`）；
+  - 批量多单模式下顶栏/底栏「打印」「导出 PDF」提供清晰双选项：「打印/导出全部 N 份（合并 PDF）」（首选）与「仅打印/导出当前单据」；合并结果若发生部分/全部失败严格遵循 IO-05 弹出成功与失败单据数提示，宿主仅传 `onPrint`/`onShare` 时自动传入合并字节与汇总文档对象不静默丢失；
+  - `didUpdateWidget` 在 `batchDocuments` 缩小时安全钳制 `_currentDocIndex`；打印/导出全链路补齐 `try / catch` 错误 `SnackBar` 反馈；
+  - `PdfDocumentEngine.buildBatch` 升级为「乐观快路径单次 `merged.save()` + 异常自动精准降级逐单 `probe.save()` 隔离」，正常批次构建耗时与内存减半且严格保持 IO-05 语义。
+- **零 `dart:ui` 纯 Dart `PdfRasterBase` 透明反白 Logo 全端纸面适配**：
+  - 彻底移除 `pdf_document_engine.dart` 对 `dart:ui` 的依赖，改用 `package:pdf` 自带纯 Dart `PdfRasterBase` + PNG IHDR 尺寸防炸弹检查重写 `adaptWhiteTransparentLogoForPaper`；
+  - 同时支持 `PrintImageSource.url` 与 `PrintImageSource.bytes` 内存字节来源，在 Web CanvasKit / Web Wasm / Native / 后台 Isolate 全端 100% 稳定将透明反白 Logo 重染为深墨色 `#1E293B`。
+- **HTML 模板编译器安全净化、深层嵌套表、超高图防崩溃、套打偏移校准与 l10n 全收归**：
+  - `HtmlTemplateCompiler` 跳过 `<script>`/`<style>`/`<head>`/`<meta>`/`<link>`/`<title>`/`<noscript>`/`<template>`/`<iframe>`/`<object>`/`<embed>` 非正文标签，图片 `src` 显式阻断 `javascript:`/`vbscript:`/`file:` 等危险协议，并升级深层嵌套表检测（`querySelector('table') != null`）支持 `<td><div><table>...</table></div></td>`；
+  - `PrintRenderContext` 按纸张可用高度钳制图片、签名与条码最大渲染高度，杜绝超高图触发 `TooManyPagesException`；
+  - `PrintPageSetup` 向后兼容新增 `offsetXMm` / `offsetYMm` 毫米套打偏移（完整支持 `toJson`/`fromJson`/`copyWith`/`==`/`hashCode`），在页面排版边距中精确生效；
+  - 大表抽样横幅、宽表建议横幅、默认水印文案及新增批量操作菜单与提示文案全部收归 `PrintStudioLocalizations`（双语 + 支持 `overrideResolver`）。
+
 ## [1.3.1] - 2026-12-30
 
 ### ✨ 真实业务服逐像素审图捕获的 3 项体验与打印纸面细节打磨

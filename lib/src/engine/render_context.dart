@@ -30,6 +30,11 @@ class PrintRenderContext {
 
   double get fontMultiplier => pageSetup.effectiveFontMultiplier;
 
+  /// 单页内媒体组件（图片/签名/条码）允许的最大安全高度（预留页眉/续页页眉/页脚与单元格内边距），
+  /// 杜绝超高元素在单页或跨页时触发 `TooManyPagesException` / `PdfTooBigPageException`。
+  double get maxMediaHeightPt =>
+      (pageSetup.toPdfPageFormat().availableHeight - 84.0).clamp(80.0, 1200.0);
+
   double scaledFont(double base) => (base * fontMultiplier).clamp(5.5, 48.0);
 
   pw.TextStyle textStyle({
@@ -162,12 +167,14 @@ class PrintRenderContext {
         );
 
       case PrintImageCell():
+        final double maxSafeH = maxMediaHeightPt;
         final List<pw.Widget> imageWidgets = <pw.Widget>[];
         for (final PrintImageSource source in cell.images) {
           final Uint8List? bytes = resolveImageBytes(source);
           if (bytes != null && bytes.isNotEmpty) {
             final double? targetW = source.width ?? cell.maxWidth;
-            final double targetH = source.height ?? cell.maxHeight;
+            final double targetH =
+                (source.height ?? cell.maxHeight).clamp(1.0, maxSafeH);
             imageWidgets.add(
               pw.ConstrainedBox(
                 constraints: pw.BoxConstraints(
@@ -214,17 +221,18 @@ class PrintRenderContext {
         final PrintImageSource? img = cell.image;
         final Uint8List? bytes = img != null ? resolveImageBytes(img) : null;
         if (bytes != null && bytes.isNotEmpty) {
+          final double targetH = cell.maxHeight.clamp(1.0, maxMediaHeightPt);
           return pw.ConstrainedBox(
             constraints: pw.BoxConstraints(
               maxWidth: cell.maxWidth,
-              maxHeight: cell.maxHeight,
+              maxHeight: targetH,
             ),
             child: PdfImageLoader.buildImageWidget(
               img!.url ?? img.name ?? '',
               bytes,
               fit: pw.BoxFit.contain,
               width: cell.maxWidth,
-              height: cell.maxHeight,
+              height: targetH,
             ),
           );
         }
@@ -262,9 +270,13 @@ class PrintRenderContext {
 
   /// 使用 `package:pdf` 原生矢量 [pw.BarcodeWidget] 绘制二维码或 Code128 条码。
   pw.Widget buildBarcodeWidget(PrintBarcodeSpec spec) {
+    final double clampedH = spec.height.clamp(1.0, maxMediaHeightPt);
+    final double maxSafeW =
+        (pageSetup.toPdfPageFormat().availableWidth - 8.0).clamp(40.0, 1200.0);
+    final double clampedW = spec.width.clamp(1.0, maxSafeW);
     final String payload = spec.data.trim();
     if (payload.isEmpty) {
-      return pw.SizedBox(width: spec.width, height: spec.height);
+      return pw.SizedBox(width: clampedW, height: clampedH);
     }
     final pw.Barcode barcode = switch (spec.type) {
       PrintBarcodeType.qrCode => pw.Barcode.qrCode(),
@@ -273,8 +285,8 @@ class PrintRenderContext {
     return pw.BarcodeWidget(
       barcode: barcode,
       data: payload,
-      width: spec.width,
-      height: spec.height,
+      width: clampedW,
+      height: clampedH,
       drawText: spec.drawText,
       textStyle: textStyle(fontSize: 7.5),
       color: theme.textColor,

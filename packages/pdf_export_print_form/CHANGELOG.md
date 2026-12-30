@@ -1,3 +1,8 @@
+## 1.1.1 - 2026-12-30
+
+- Upgrade dependency to `pdf_export_print ^1.4.0`.
+- Pass through `onPrintBatch` and `onShareBatch` callbacks in `JunnyFormSchemaPrintX.openBatchPrintPreview`.
+
 ## 1.1.0 - 2026-12-30
 
 - Upgrade dependency to `pdf_export_print ^1.3.0`.

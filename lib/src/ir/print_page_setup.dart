@@ -137,6 +137,8 @@ class PrintPageSetup {
     this.heightMm,
     this.orientation = PrintOrientation.portrait,
     this.margins = const PrintPageMargins(),
+    this.offsetXMm = 0.0,
+    this.offsetYMm = 0.0,
     this.scale = 1.0,
     this.fontScale = PrintFontScale.standard,
     this.maxPages = 100,
@@ -145,6 +147,8 @@ class PrintPageSetup {
   const PrintPageSetup.a4({
     PrintOrientation orientation = PrintOrientation.portrait,
     PrintPageMargins margins = const PrintPageMargins(),
+    double offsetXMm = 0.0,
+    double offsetYMm = 0.0,
     double scale = 1.0,
     PrintFontScale fontScale = PrintFontScale.standard,
     int maxPages = 100,
@@ -152,6 +156,8 @@ class PrintPageSetup {
          preset: PrintPaperPreset.a4,
          orientation: orientation,
          margins: margins,
+         offsetXMm: offsetXMm,
+         offsetYMm: offsetYMm,
          scale: scale,
          fontScale: fontScale,
          maxPages: maxPages,
@@ -160,6 +166,8 @@ class PrintPageSetup {
   const PrintPageSetup.a5({
     PrintOrientation orientation = PrintOrientation.portrait,
     PrintPageMargins margins = const PrintPageMargins.all(10),
+    double offsetXMm = 0.0,
+    double offsetYMm = 0.0,
     double scale = 1.0,
     PrintFontScale fontScale = PrintFontScale.compact,
     int maxPages = 100,
@@ -167,6 +175,8 @@ class PrintPageSetup {
          preset: PrintPaperPreset.a5,
          orientation: orientation,
          margins: margins,
+         offsetXMm: offsetXMm,
+         offsetYMm: offsetYMm,
          scale: scale,
          fontScale: fontScale,
          maxPages: maxPages,
@@ -175,6 +185,8 @@ class PrintPageSetup {
   const PrintPageSetup.a3({
     PrintOrientation orientation = PrintOrientation.landscape,
     PrintPageMargins margins = const PrintPageMargins.all(14),
+    double offsetXMm = 0.0,
+    double offsetYMm = 0.0,
     double scale = 1.0,
     PrintFontScale fontScale = PrintFontScale.standard,
     int maxPages = 100,
@@ -182,6 +194,8 @@ class PrintPageSetup {
          preset: PrintPaperPreset.a3,
          orientation: orientation,
          margins: margins,
+         offsetXMm: offsetXMm,
+         offsetYMm: offsetYMm,
          scale: scale,
          fontScale: fontScale,
          maxPages: maxPages,
@@ -190,6 +204,8 @@ class PrintPageSetup {
   const PrintPageSetup.b5({
     PrintOrientation orientation = PrintOrientation.portrait,
     PrintPageMargins margins = const PrintPageMargins.all(10),
+    double offsetXMm = 0.0,
+    double offsetYMm = 0.0,
     double scale = 1.0,
     PrintFontScale fontScale = PrintFontScale.standard,
     int maxPages = 100,
@@ -197,6 +213,8 @@ class PrintPageSetup {
          preset: PrintPaperPreset.b5,
          orientation: orientation,
          margins: margins,
+         offsetXMm: offsetXMm,
+         offsetYMm: offsetYMm,
          scale: scale,
          fontScale: fontScale,
          maxPages: maxPages,
@@ -207,6 +225,8 @@ class PrintPageSetup {
     required double heightMm,
     PrintOrientation orientation = PrintOrientation.portrait,
     PrintPageMargins margins = const PrintPageMargins(),
+    double offsetXMm = 0.0,
+    double offsetYMm = 0.0,
     double scale = 1.0,
     PrintFontScale fontScale = PrintFontScale.standard,
     int maxPages = 100,
@@ -216,6 +236,8 @@ class PrintPageSetup {
          heightMm: heightMm,
          orientation: orientation,
          margins: margins,
+         offsetXMm: offsetXMm,
+         offsetYMm: offsetYMm,
          scale: scale,
          fontScale: fontScale,
          maxPages: maxPages,
@@ -231,6 +253,12 @@ class PrintPageSetup {
 
   final PrintOrientation orientation;
   final PrintPageMargins margins;
+
+  /// 凭证套打水平毫米偏移（正值向右偏移，负值向左偏移）。
+  final double offsetXMm;
+
+  /// 凭证套打垂直毫米偏移（正值向下偏移，负值向上偏移）。
+  final double offsetYMm;
 
   /// 内容缩放比例（0.5 ~ 2.0）。
   final double scale;
@@ -279,18 +307,36 @@ class PrintPageSetup {
   double get effectiveFontMultiplier =>
       (fontScale.multiplier * scale.clamp(0.5, 2.0)).clamp(0.5, 2.2);
 
-  /// 转换为 `package:pdf` 所需的 [PdfPageFormat]（不会对横向做二次反转）。
+  /// 转换为 `package:pdf` 所需的 [PdfPageFormat]（不会对横向做二次反转，并应用套打偏移校准）。
   PdfPageFormat toPdfPageFormat() {
     final (double wMm, double hMm) = effectiveSizeMm;
+    final double widthPt = wMm * PdfPageFormat.mm;
+    final double heightPt = hMm * PdfPageFormat.mm;
     final double marginScale =
         fontScale == PrintFontScale.compact ? 0.85 : 1.0;
+    final double dxPt = offsetXMm * PdfPageFormat.mm;
+    final double dyPt = offsetYMm * PdfPageFormat.mm;
+
+    final double maxHorizontal = (widthPt - 40.0).clamp(0.0, widthPt);
+    final double maxVertical = (heightPt - 40.0).clamp(0.0, heightPt);
+
+    double mLeft = margins.leftMm * marginScale * PdfPageFormat.mm + dxPt;
+    double mRight = margins.rightMm * marginScale * PdfPageFormat.mm - dxPt;
+    double mTop = margins.topMm * marginScale * PdfPageFormat.mm + dyPt;
+    double mBottom = margins.bottomMm * marginScale * PdfPageFormat.mm - dyPt;
+
+    mLeft = mLeft.clamp(0.0, maxHorizontal);
+    mRight = mRight.clamp(0.0, (maxHorizontal - mLeft).clamp(0.0, maxHorizontal));
+    mTop = mTop.clamp(0.0, maxVertical);
+    mBottom = mBottom.clamp(0.0, (maxVertical - mTop).clamp(0.0, maxVertical));
+
     return PdfPageFormat(
-      wMm * PdfPageFormat.mm,
-      hMm * PdfPageFormat.mm,
-      marginTop: margins.topMm * marginScale * PdfPageFormat.mm,
-      marginRight: margins.rightMm * marginScale * PdfPageFormat.mm,
-      marginBottom: margins.bottomMm * marginScale * PdfPageFormat.mm,
-      marginLeft: margins.leftMm * marginScale * PdfPageFormat.mm,
+      widthPt,
+      heightPt,
+      marginTop: mTop,
+      marginRight: mRight,
+      marginBottom: mBottom,
+      marginLeft: mLeft,
     );
   }
 
@@ -300,6 +346,8 @@ class PrintPageSetup {
     double? heightMm,
     PrintOrientation? orientation,
     PrintPageMargins? margins,
+    double? offsetXMm,
+    double? offsetYMm,
     double? scale,
     PrintFontScale? fontScale,
     int? maxPages,
@@ -310,6 +358,8 @@ class PrintPageSetup {
       heightMm: heightMm ?? this.heightMm,
       orientation: orientation ?? this.orientation,
       margins: margins ?? this.margins,
+      offsetXMm: offsetXMm ?? this.offsetXMm,
+      offsetYMm: offsetYMm ?? this.offsetYMm,
       scale: scale ?? this.scale,
       fontScale: fontScale ?? this.fontScale,
       maxPages: maxPages ?? this.maxPages,
@@ -322,6 +372,8 @@ class PrintPageSetup {
     if (heightMm != null) 'heightMm': heightMm,
     'orientation': orientation.name,
     'margins': margins.toJson(),
+    if (offsetXMm != 0.0) 'offsetXMm': offsetXMm,
+    if (offsetYMm != 0.0) 'offsetYMm': offsetYMm,
     'scale': scale,
     'fontScale': fontScale.name,
     'maxPages': maxPages,
@@ -349,6 +401,14 @@ class PrintPageSetup {
       margins: rawMargins is Map<String, dynamic>
           ? PrintPageMargins.fromJson(rawMargins)
           : const PrintPageMargins(),
+      offsetXMm: ((json['offsetXMm'] as num?)?.toDouble() ?? 0.0).clamp(
+        -100.0,
+        100.0,
+      ),
+      offsetYMm: ((json['offsetYMm'] as num?)?.toDouble() ?? 0.0).clamp(
+        -100.0,
+        100.0,
+      ),
       scale: ((json['scale'] as num?)?.toDouble() ?? 1.0).clamp(0.5, 2.0),
       fontScale: fontScale,
       maxPages: ((json['maxPages'] as num?)?.toInt() ?? 100).clamp(1, 500),
@@ -364,6 +424,8 @@ class PrintPageSetup {
             other.heightMm == heightMm &&
             other.orientation == orientation &&
             other.margins == margins &&
+            other.offsetXMm == offsetXMm &&
+            other.offsetYMm == offsetYMm &&
             other.scale == scale &&
             other.fontScale == fontScale &&
             other.maxPages == maxPages);
@@ -376,6 +438,8 @@ class PrintPageSetup {
     heightMm,
     orientation,
     margins,
+    offsetXMm,
+    offsetYMm,
     scale,
     fontScale,
     maxPages,

@@ -515,6 +515,16 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
     onPrint,
     FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)?
     onShare,
+    FutureOr<void> Function(
+      BatchPrintResult result,
+      List<PrintDocument> documents,
+    )?
+    onPrintBatch,
+    FutureOr<void> Function(
+      BatchPrintResult result,
+      List<PrintDocument> documents,
+    )?
+    onShareBatch,
     DefaultLayoutBuilder layoutBuilder = const DefaultLayoutBuilder(),
     PdfDocumentEngine engine = const PdfDocumentEngine(),
     PdfImageLoader? imageLoader,
@@ -555,6 +565,8 @@ extension JunnyFormSchemaPrintX on JunnyFormSchema {
       onPresetChanged: onPresetChanged,
       onPrint: onPrint,
       onShare: onShare,
+      onPrintBatch: onPrintBatch,
+      onShareBatch: onShareBatch,
       engine: engine,
       imageLoader: imageLoader,
       localizations: localizations,

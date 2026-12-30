@@ -216,7 +216,7 @@ class PrintBlockRenderers {
         if (hasLogo)
           pw.Container(
             width: block.logo!.width ?? 72,
-            height: block.logo!.height ?? 36,
+            height: (block.logo!.height ?? 36).clamp(1.0, ctx.maxMediaHeightPt),
             alignment: pw.Alignment.centerLeft,
             child: PdfImageLoader.buildImageWidget(
               block.logo!.url ?? block.logo!.name ?? '',
@@ -546,8 +546,14 @@ class PrintBlockRenderers {
 
     final double availH = ctx.pageSetup.toPdfPageFormat().availableHeight;
     final int maxKeepGridRows = availH < 460 ? 3 : 6;
+    final bool hasMediaCell = visibleItems.any(
+      (PrintGridItem item) =>
+          item.value is PrintImageCell ||
+          item.value is PrintSignatureCell ||
+          item.value is PrintBarcodeCell,
+    );
     final bool keepGridTogether =
-        !allowPageSplit || gridRows.length <= maxKeepGridRows;
+        !allowPageSplit || (!hasMediaCell && gridRows.length <= maxKeepGridRows);
     final pw.Widget gridWidget = SpanGridRenderer.render(
       block: spanBlock,
       renderContext: ctx,
