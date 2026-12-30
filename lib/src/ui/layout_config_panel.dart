@@ -1510,12 +1510,29 @@ class _LayoutConfigPanelState extends State<LayoutConfigPanel> {
                   },
                 ),
                 Expanded(
-                  child: Text(
-                    block.displayName,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      fontWeight: FontWeight.w500,
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(6),
+                    onTap: expandable
+                        ? () {
+                            setState(() {
+                              if (isExpanded) {
+                                _expandedBlockIds.remove(block.id);
+                              } else {
+                                _expandedBlockIds.add(block.id);
+                              }
+                            });
+                          }
+                        : null,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(
+                        block.displayName,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          fontWeight: FontWeight.w500,
+                        ),
+                      ),
                     ),
                   ),
                 ),

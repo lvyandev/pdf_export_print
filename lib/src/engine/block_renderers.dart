@@ -1551,6 +1551,11 @@ class PrintBlockRenderers {
       used = 0;
     }
 
+    final bool hasBlankSignOffSlot = visibleItems.any(
+      (PrintFooterItem e) => e.value.plainText.trim().isEmpty,
+    );
+    final double footerPadV = hasBlankSignOffSlot ? 10.0 : 5.0;
+
     for (final PrintFooterItem item in visibleItems) {
       final int span = item.span.clamp(1, totalCols);
       if (used + span > totalCols) flush();
@@ -1561,7 +1566,7 @@ class PrintBlockRenderers {
           colSpan: span,
           hasBorder: block.showBorder && !block.outerBorderOnly,
           paddingHorizontal: 6,
-          paddingVertical: 5,
+          paddingVertical: footerPadV,
         ),
       );
       used += span;

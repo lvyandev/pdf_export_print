@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -78,7 +80,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.3.0',
+        creator: 'pdf_export_print 1.3.1',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -215,7 +217,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.3.0',
+        creator: 'pdf_export_print 1.3.1',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -262,7 +264,115 @@ class PdfDocumentEngine {
         map[url] = bytes;
       }
     }
+    // 对抬头透明白底 PNG Logo（如深色侧边栏反白徽标）自动适配深色墨迹，防止在白纸 PDF 上隐身
+    for (final PrintBlock block in document.visibleBlocks) {
+      if (block is PrintHeaderBlock && block.logo != null) {
+        final String? logoUrl = block.logo!.url?.trim();
+        if (logoUrl != null && logoUrl.isNotEmpty && map.containsKey(logoUrl)) {
+          final Uint8List? adapted = await _adaptWhiteTransparentLogoForPaper(
+            map[logoUrl]!,
+          );
+          if (adapted != null && adapted.isNotEmpty) {
+            map[logoUrl] = adapted;
+          }
+        }
+      }
+    }
     return map;
+  }
+
+  /// 检测透明背景的纯白/极浅色 PNG 徽标并将其非透明像素转为纸面清晰深墨色（#1E293B），
+  /// 保留完整抗锯齿 Alpha 通道；普通彩色/深色 Logo 原样返回零改动。
+  static Future<Uint8List?> _adaptWhiteTransparentLogoForPaper(
+    Uint8List bytes,
+  ) async {
+    // 仅处理 PNG（魔数 89 50 4E 47）
+    if (bytes.length < 8 ||
+        bytes[0] != 0x89 ||
+        bytes[1] != 0x50 ||
+        bytes[2] != 0x4E ||
+        bytes[3] != 0x47) {
+      return null;
+    }
+    ui.Codec? codec;
+    ui.Image? image;
+    ui.Image? recoloredImage;
+    try {
+      codec = await ui.instantiateImageCodec(bytes);
+      final ui.FrameInfo frame = await codec.getNextFrame();
+      image = frame.image;
+      final int width = image.width;
+      final int height = image.height;
+      if (width <= 0 || height <= 0 || width * height > 2048 * 2048) {
+        return null;
+      }
+      final ByteData? rgbaData = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      if (rgbaData == null) {
+        return null;
+      }
+      final Uint8List pixels = rgbaData.buffer.asUint8List(
+        rgbaData.offsetInBytes,
+        rgbaData.lengthInBytes,
+      );
+      final int totalPixels = width * height;
+      int transparentCount = 0;
+      int opaqueCount = 0;
+      double lumSum = 0;
+      for (int i = 0; i < pixels.length; i += 4) {
+        final int a = pixels[i + 3];
+        if (a < 20) {
+          transparentCount++;
+        } else {
+          opaqueCount++;
+          lumSum += 0.299 * pixels[i] +
+              0.587 * pixels[i + 1] +
+              0.114 * pixels[i + 2];
+        }
+      }
+      if (opaqueCount == 0) {
+        return null;
+      }
+      final double transparentRatio = transparentCount / totalPixels;
+      final double avgLum = lumSum / opaqueCount;
+      if (transparentRatio < 0.18 || avgLum < 235.0) {
+        return null;
+      }
+      final Uint8List recolored = Uint8List.fromList(pixels);
+      for (int i = 0; i < recolored.length; i += 4) {
+        if (recolored[i + 3] > 0) {
+          recolored[i] = 0x1E;
+          recolored[i + 1] = 0x29;
+          recolored[i + 2] = 0x3B;
+        }
+      }
+      final Completer<ui.Image> completer = Completer<ui.Image>();
+      ui.decodeImageFromPixels(
+        recolored,
+        width,
+        height,
+        ui.PixelFormat.rgba8888,
+        completer.complete,
+      );
+      recoloredImage = await completer.future;
+      final ByteData? pngOut = await recoloredImage.toByteData(
+        format: ui.ImageByteFormat.png,
+      );
+      if (pngOut == null) {
+        return null;
+      }
+      return pngOut.buffer.asUint8List(
+        pngOut.offsetInBytes,
+        pngOut.lengthInBytes,
+      );
+    } catch (_) {
+      return null;
+    } finally {
+      recoloredImage?.dispose();
+      image?.dispose();
+      codec?.dispose();
+    }
   }
 
   void _appendDocumentPages(
