@@ -435,7 +435,6 @@ class PrintBlockRenderers {
         flushRow();
       }
 
-      final bool isFirstInRow = usedSpan == 0;
       final double ratio =
           (item.labelWidthRatio ?? block.labelWidthRatio).clamp(0.15, 0.65);
 
@@ -495,8 +494,8 @@ class PrintBlockRenderers {
                 : null,
             hasBorder: block.showBorder,
             alignment: PrintTextAlignment.left,
-            paddingLeft: borderlessStyle ? (isFirstInRow ? 2.0 : 10.0) : null,
-            paddingRight: borderlessStyle ? 4.0 : null,
+            paddingLeft: borderlessStyle ? 2.0 : null,
+            paddingRight: borderlessStyle ? 3.0 : null,
           ),
         );
         currentRowCells.add(
@@ -507,7 +506,7 @@ class PrintBlockRenderers {
             hasBorder: block.showBorder,
             alignment: item.alignment ?? PrintTextAlignment.left,
             paddingLeft: borderlessStyle ? 2.0 : null,
-            paddingRight: borderlessStyle ? 10.0 : null,
+            paddingRight: borderlessStyle ? 14.0 : null,
           ),
         );
       } else {
@@ -1136,7 +1135,9 @@ class PrintBlockRenderers {
     }
     if (nonEmpty == 0) return col.alignment;
     if (allDate) return PrintTextAlignment.center;
-    if (allNumeric && !PrintFormatters.isIdentifierColumnTitle(col.title)) {
+    if (allNumeric &&
+        !PrintFormatters.isIdentifierColumnTitle(col.title) &&
+        !PrintFormatters.isTextualColumnTitle(col.title)) {
       return PrintTextAlignment.right;
     }
     return col.alignment;
@@ -1385,7 +1386,9 @@ class PrintBlockRenderers {
             'opinion': PrintTextCell(rec.opinion ?? ''),
             'signature': PrintSignatureCell(
               rec.signature,
-              signerName: rec.signature == null ? rec.approver : null,
+              signerName: (rec.signature == null && timeText.isNotEmpty)
+                  ? rec.approver
+                  : null,
             ),
             for (final MapEntry<String, Object?> extra in rec.extra.entries)
               extra.key: PrintTextCell.fromDynamic(extra.value),

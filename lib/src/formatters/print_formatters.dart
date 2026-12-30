@@ -641,11 +641,54 @@ class PrintFormatters {
     return false;
   }
 
-  /// 计算字符串视觉宽度（以单个汉字 `1.0` 为基准，ASCII/标点约 `0.56`）。
-  static double estimateTextWidthPt(String text, double fontSize) {
+  /// 判断列标题是否属于叙述/文本说明类列（即使单元格填了纯数字测试文本如 `"1"` 也不应按财务数值右对齐）。
+  static bool isTextualColumnTitle(String title) {
+    final String t = title.trim().toLowerCase();
+    if (t.isEmpty) return false;
+    const List<String> markers = <String>[
+      '意见',
+      '说明',
+      '备注',
+      '描述',
+      '原因',
+      '内容',
+      '名称',
+      '摘要',
+      '地址',
+      '规格',
+      '型号',
+      '品牌',
+      '单位',
+      '类别',
+      '来源',
+      '节点',
+      '动作',
+      '状态',
+      'opinion',
+      'comment',
+      'remark',
+      'note',
+      'desc',
+      'name',
+      'reason',
+    ];
+    for (final String m in markers) {
+      if (t.contains(m)) return true;
+    }
+    return false;
+  }
+
+  /// 计算字符串视觉宽度（以单个汉字 `1.0` 为基准，粗体中文按 `1.12` 估算防宽列低估）。
+  static double estimateTextWidthPt(
+    String text,
+    double fontSize, {
+    bool bold = false,
+  }) {
+    final double cjkFactor = bold ? 1.12 : 1.02;
+    final double asciiFactor = bold ? 0.62 : 0.56;
     double units = 0;
     for (final int rune in text.runes) {
-      units += rune > 0x7F ? 1.02 : 0.56;
+      units += rune > 0x7F ? cjkFactor : asciiFactor;
     }
     return units * fontSize;
   }
@@ -655,13 +698,15 @@ class PrintFormatters {
     String title, {
     required double availablePt,
     required double fontSize,
+    bool bold = true,
   }) {
     final String clean = title.trim();
     if (clean.isEmpty || clean.contains('\n') || availablePt <= 0) {
       return title;
     }
     // 放得下 1 行时绝不人为折行
-    if (estimateTextWidthPt(clean, fontSize) <= availablePt * 0.94) {
+    if (estimateTextWidthPt(clean, fontSize, bold: bold) <=
+        availablePt * 0.90) {
       return clean;
     }
 
@@ -675,7 +720,7 @@ class PrintFormatters {
       }
     }
 
-    // 2. 含斜杠 `/` 时在最接近视觉中点的 `/` 后断行（如 `描述/规格/特征` -> `描述/规格/\n特征`）
+    // 2. 含斜杠 `/` 时在最接近视觉中点的 `/` 后断行（如 `描述/规格/特征` -> `描述/\n规格/特征`）
     if (clean.contains('/')) {
       final List<int> slashIndices = <int>[];
       for (int i = 1; i < clean.length - 1; i++) {
@@ -700,29 +745,22 @@ class PrintFormatters {
       }
     }
 
-    // 3. 纯文本超过单行宽度时，检测自然折行是否会产生 1 字孤尾，若会则做均衡两行切分
+    // 3. 纯文本无法单行容纳时，主动做均衡两行切分（避免受字体度量 ±1 字漂移导致自然折行留下孤字）
     final List<int> runes = clean.runes.toList();
     if (runes.length >= 4 && !clean.contains(' ')) {
-      final double fullW = estimateTextWidthPt(clean, fontSize);
-      final double ratio = availablePt / (fullW > 0 ? fullW : 1.0);
-      final int approxPerLine = (runes.length * ratio).floor().clamp(1, runes.length);
-      final int remainder = runes.length % approxPerLine;
-      if (approxPerLine >= 2 &&
-          (remainder == 1 || runes.length - approxPerLine == 1)) {
-        int splitAt = (runes.length / 2).ceil();
-        // 优先保留偶数词界并充分利用首行宽度（如 6 字在可容 5 字列中拆为 4+2「所属成本\n结构」「成本结构\n编号」）
-        final int pullOne = approxPerLine - 1;
-        if (runes.length.isEven &&
-            pullOne >= 2 &&
-            pullOne.isEven &&
-            runes.length - pullOne >= 2) {
-          splitAt = pullOne;
+      int splitAt = (runes.length / 2).ceil();
+      // 6 字表头在首行放得下 4 字时优先拆为 4+2 偶数词界（如「所属成本\n结构」「成本结构\n编号」）
+      if (runes.length == 6) {
+        final String firstFour = String.fromCharCodes(runes.sublist(0, 4));
+        if (estimateTextWidthPt(firstFour, fontSize, bold: bold) <=
+            availablePt * 0.96) {
+          splitAt = 4;
         }
-        if (splitAt >= 2 && runes.length - splitAt >= 2) {
-          final String first = String.fromCharCodes(runes.sublist(0, splitAt));
-          final String second = String.fromCharCodes(runes.sublist(splitAt));
-          return '$first\n$second';
-        }
+      }
+      if (splitAt >= 2 && runes.length - splitAt >= 2) {
+        final String first = String.fromCharCodes(runes.sublist(0, splitAt));
+        final String second = String.fromCharCodes(runes.sublist(splitAt));
+        return '$first\n$second';
       }
     }
 

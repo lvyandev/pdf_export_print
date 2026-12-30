@@ -43,11 +43,21 @@ void main() {
       expect(
         PrintFormatters.smartWrapHeader(
           '所属成本结构',
-          availablePt: 42,
-          fontSize: 8.0,
+          availablePt: 47,
+          fontSize: 7.2,
         ),
         '所属成本\n结构',
       );
+      expect(
+        PrintFormatters.smartWrapHeader(
+          '回执单或其他附件',
+          availablePt: 64,
+          fontSize: 8.8,
+        ),
+        '回执单或\n其他附件',
+      );
+      expect(PrintFormatters.isTextualColumnTitle('审批意见'), isTrue);
+      expect(PrintFormatters.isTextualColumnTitle('支付金额'), isFalse);
       // 宽列放得下时保持单行
       expect(
         PrintFormatters.smartWrapHeader(

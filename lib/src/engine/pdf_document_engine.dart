@@ -44,7 +44,7 @@ class PdfDocumentEngine {
 
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.2.0',
+        creator: 'pdf_export_print 1.2.1',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -124,7 +124,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.2.0',
+        creator: 'pdf_export_print 1.2.1',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -417,26 +417,47 @@ class PdfDocumentEngine {
       color: color,
     );
 
-    final pw.Widget row = pw.Row(
-      crossAxisAlignment: pw.CrossAxisAlignment.center,
-      children: <pw.Widget>[
-        pw.Expanded(
-          child: left != null
-              ? pw.Text(left, style: style, textAlign: pw.TextAlign.left)
-              : pw.SizedBox(),
-        ),
-        pw.Expanded(
-          child: center != null
-              ? pw.Text(center, style: style, textAlign: pw.TextAlign.center)
-              : pw.SizedBox(),
-        ),
-        pw.Expanded(
-          child: right != null
-              ? pw.Text(right, style: style, textAlign: pw.TextAlign.right)
-              : pw.SizedBox(),
-        ),
-      ],
-    );
+    // 中间槽位为空时释放 1/3 占位，让左右文案单行舒适展示（避免 `打印时间：2026-12-30 09:10` 换行）
+    final pw.Widget row = center == null
+        ? pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: <pw.Widget>[
+              pw.Expanded(
+                child: left != null
+                    ? pw.Text(left, style: style, textAlign: pw.TextAlign.left)
+                    : pw.SizedBox(),
+              ),
+              if (left != null && right != null) pw.SizedBox(width: 12),
+              if (right != null)
+                pw.Text(right, style: style, textAlign: pw.TextAlign.right),
+            ],
+          )
+        : pw.Row(
+            crossAxisAlignment: pw.CrossAxisAlignment.center,
+            children: <pw.Widget>[
+              pw.Expanded(
+                child: left != null
+                    ? pw.Text(left, style: style, textAlign: pw.TextAlign.left)
+                    : pw.SizedBox(),
+              ),
+              pw.Expanded(
+                child: pw.Text(
+                  center,
+                  style: style,
+                  textAlign: pw.TextAlign.center,
+                ),
+              ),
+              pw.Expanded(
+                child: right != null
+                    ? pw.Text(
+                        right,
+                        style: style,
+                        textAlign: pw.TextAlign.right,
+                      )
+                    : pw.SizedBox(),
+              ),
+            ],
+          );
 
     return pw.Container(
       margin: isHeader
