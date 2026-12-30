@@ -150,8 +150,13 @@ void main() {
       await tester.pumpAndSettle();
       expect(lastPreviewRows, 300);
 
-      // Export always outputs full 300 rows
-      await tester.tap(find.byTooltip('导出'));
+      // Export always outputs full 300 rows (runs real background Isolate when >= isolateRowThreshold)
+      await tester.runAsync(() async {
+        await tester.tap(find.byTooltip('导出'));
+        for (int i = 0; i < 100 && lastExportRows == null; i++) {
+          await Future<void>.delayed(const Duration(milliseconds: 50));
+        }
+      });
       await tester.pumpAndSettle();
       expect(lastExportRows, 300);
     });

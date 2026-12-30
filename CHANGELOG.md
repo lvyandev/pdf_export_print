@@ -1,5 +1,26 @@
 # Changelog
 
+## [1.3.0] - 2026-12-30
+
+### 🚀 企业级打印底座全面升级（真实 `web_framework` 协议对齐 + 字段/列级精细工作台 + 模板记忆 + Native Isolate 防掉帧）
+- **彻底对齐真实 `web_framework` 协议（`WebFrameworkTemplateCodec`）**：
+  - 彻底分离 `printMainList`（表头 `companyFullName`/`title`/`logoShow` 与 `approvalRecord` 开关项）与 `masterDataList`（主表字段，缺失时安全回退解析 `printMainList` 非表头项保持向后兼容）；
+  - 全面兼容 `columnCode`/`prop`/`code`/`key`/`field`、子表 `valueCode`/`id`/`tableCode`/`key` 与 `tableList`/`columns`/`columnList`、`sorts`/`sort`/`order` 稳定升序排序、`printing.borderList` 的 `'01'`..`'04'`/`'main'`..`'footer'` 编码，以及审批列双向别名（`autograph <-> signature`、`assigneeName <-> approver`、`executeDate <-> time`、`approval <-> action`、`comment <-> opinion`）；
+  - 支持读取主表/页脚 `width` 栅格宽、`labelWidth` 标签列宽占比映射（钳制 `0.18..0.55`），并识别自定义新增字段（`statusCode != '01'`，区分 `typeCode == '01'` 动态取表单值与 `typeCode == '02'` 固定文案）建模为 `PrintCustomFieldSpec`。
+- **增强 `PrintLayoutPreset` / `PrintBlockPreset` / `PrintPresetStore` 与 `applyTo()`**：
+  - 新增 `PrintCustomFieldSpec`、`PrintPresetStore` + `InMemoryPrintPresetStore`、`PrintFooterPresets`（`standard3` 制单/复核/审批 与 `finance4` 制单/审核/财务/批准）；
+  - `PrintLayoutPreset` 新增完整可序列化字段：`titleOverride`、`companyNameOverride`、`showCompanyName`、`showHeaderLogo`、`mainLabelWidthRatio`、`showSignOffFooter`、`customFooterItems`；
+  - `applyTo()` 全面强化：多分组 `PrintGridBlock` 自动回退匹配 `main_grid` 并将自定义字段挂至末尾可见主表、子表 `table_` 前缀/去前缀智能匹配、审批列别名自动归一与列宽生效、抬头覆盖与纸质签字栏自动合成/隐藏，全链路严守 IO-02 权限显隐不变量。
+- **标准本地化委托（`PrintStudioLocalizationsDelegate`）**：
+  - 新增 `PrintStudioLocaleOverrideResolver`（与 `junny_core` `JunnyLocalizationOverrideResolver` 签名一致，零包耦合）与 `PrintStudioLocalizationsDelegate`，并导出至 `pdf_export_print.dart` 与 `ui.dart`；补全全部 P0/P1 新增控件双语文案。
+- **跨端工作台追平并反超 PC（`PrintPreviewStudio` & `LayoutConfigPanel`）**：
+  - 新增多模板切换（`availablePresets` + `onPresetSelected` 异步加载）、本地偏好记忆（`presetStore` + `persistenceKey` 打开恢复/防抖落盘/重置清除）与显式「保存配置」（`onSavePreset`）；
+  - Tab 0 新增「抬头与签字栏」编辑卡片（单据标题、公司抬头、显示公司抬头/Logo、底部纸质签字栏 3/4 栏快捷方案与自定义签字位增删）；
+  - Tab 1 升级为字段/列级精细排版工作台：主表支持「全选/仅非空」、字段上移/下移排序与单字段跨度切换（`自动/1/3/1/2/2/3/整行`）；子表支持列上移/下移排序与列宽权重切换（`窄 0.7×/标准 1.0×/宽 1.4×/特宽 2.0×`）；审批记录支持列排序与显隐；全组件保持 `320×640 @ 2.0x` Light/Dark 零溢出。
+- **大数据 Native 后台 Isolate 构建保护 + 100% Wasm/Web 零 `dart:io`**：
+  - `PdfFontRegistry` 缓存只读 TTF 原始字节（`cachedRegularBytes`/`cachedBoldBytes`），新增条件导出 `pdf_isolate_runner`（仅 `*_io.dart` 引入 `dart:isolate`）；
+  - `PdfDocumentEngine` 新增 `isolateRowThreshold = 120`：Native 端大表自动切入后台 `Isolate.run` 排版生成且异常安全回退主线程，Web 端自动让出一帧保证加载指示器流畅渲染。
+
 ## [1.2.1] - 2026-12-30
 
 ### 🐛 二次真服逐页审图捕获的 5 项精细排版修复

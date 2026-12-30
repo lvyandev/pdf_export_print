@@ -26,6 +26,7 @@ class PdfFontRegistry {
   };
 
   static final Map<int, pw.Font> _fonts = <int, pw.Font>{};
+  static final Map<int, Uint8List> _fontBytes = <int, Uint8List>{};
   static bool _initialized = false;
   static Future<void>? _initFuture;
   static PdfFontLoader? _customLoader;
@@ -59,6 +60,12 @@ class PdfFontRegistry {
   static pw.Font? get regularFont => getFont(400);
   static pw.Font? get boldFont => getFont(700);
 
+  /// 已缓存的常规字重原始 TTF 字节（只读副本视图，供后台 Isolate 重建 `pw.Font`）。
+  static Uint8List? get cachedRegularBytes => _fontBytes[400];
+
+  /// 已缓存的粗体字重原始 TTF 字节（只读副本视图，供后台 Isolate 重建 `pw.Font`）。
+  static Uint8List? get cachedBoldBytes => _fontBytes[700];
+
   /// 确保字体就绪。
   ///
   /// 当调用方已显式提供全部自定义字体（[hasFullCustomFonts] == `true`）时直接跳过内置加载。
@@ -76,6 +83,7 @@ class PdfFontRegistry {
   static void releaseFonts() {
     _generation++;
     _fonts.clear();
+    _fontBytes.clear();
     _initialized = false;
     _initFuture = null;
   }
@@ -101,7 +109,11 @@ class PdfFontRegistry {
             return;
           }
           if (data != null && data.lengthInBytes > 0) {
-            _fonts[weight] = pw.Font.ttf(data);
+            final Uint8List rawBytes = Uint8List.fromList(
+              data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes),
+            );
+            _fontBytes[weight] = rawBytes;
+            _fonts[weight] = pw.Font.ttf(ByteData.sublistView(rawBytes));
           }
         } catch (e) {
           if (generation != _generation) {

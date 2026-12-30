@@ -12,6 +12,7 @@ import '../theme/font_registry.dart';
 import '../theme/print_theme.dart';
 import 'block_renderers.dart';
 import 'pdf_image_loader.dart';
+import 'pdf_isolate_runner.dart';
 import 'render_context.dart';
 
 /// 声明式企业矢量 PDF 排版引擎。
@@ -24,9 +25,15 @@ import 'render_context.dart';
 class PdfDocumentEngine {
   const PdfDocumentEngine({
     this.emptyStateText = '无可打印内容',
+    this.isolateRowThreshold = 120,
   });
 
   final String emptyStateText;
+
+  /// 当文档总表行数达到该阈值且处于 Native 平台（无外部 `pw.Font` 实例）时，
+  /// 自动将 `pw.Document` 排版与 `save()` 切入后台 Isolate 执行，避免大表阻塞 UI 帧率。
+  /// 传 `<= 0` 可显式禁用后台 Isolate。
+  final int isolateRowThreshold;
 
   /// 将单份 [PrintDocument] 编译为真矢量 PDF 字节（以 `%PDF-` 开头）。
   Future<Uint8List> build(
@@ -42,9 +49,36 @@ class PdfDocumentEngine {
         loader,
       );
 
+      if (_shouldUseIsolate(document)) {
+        final PrintDocument sendableDoc = document.copyWith(
+          metadata: const <String, Object?>{},
+        );
+        final Uint8List? regularBytes = PdfFontRegistry.cachedRegularBytes;
+        final Uint8List? boldBytes = PdfFontRegistry.cachedBoldBytes;
+        final String emptyText = emptyStateText;
+        try {
+          return await runPdfBuildTask<Uint8List>(
+            () => _buildDocumentInBackground(
+              document: sendableDoc,
+              resolvedImages: resolvedImages,
+              regularFontBytes: regularBytes,
+              boldFontBytes: boldBytes,
+              emptyStateText: emptyText,
+            ),
+          );
+        } catch (_) {
+          // 若文档携带非可发送对象或后台 Isolate 异常，安全回退至主线程构建
+        }
+      }
+
+      if (!pdfIsolateSupported) {
+        // Web/Wasm 端在重型 PDF 生成前先让出一帧，保证加载指示器顺利绘制
+        await Future<void>.delayed(Duration.zero);
+      }
+
       final pw.Document pdf = pw.Document(
         title: document.title,
-        creator: 'pdf_export_print 1.2.1',
+        creator: 'pdf_export_print 1.3.0',
       );
       _appendDocumentPages(pdf, document, resolvedImages);
       return await pdf.save();
@@ -53,6 +87,63 @@ class PdfDocumentEngine {
         loader.dispose();
       }
     }
+  }
+
+  bool _shouldUseIsolate(PrintDocument document) {
+    if (!pdfIsolateSupported || isolateRowThreshold <= 0) {
+      return false;
+    }
+    if (document.theme.hasFullCustomFonts ||
+        document.theme.regularFont != null ||
+        document.theme.boldFont != null ||
+        document.theme.titleFont != null) {
+      return false;
+    }
+    return _countDocumentTableRows(document) >= isolateRowThreshold;
+  }
+
+  static int _countDocumentTableRows(PrintDocument document) {
+    int total = 0;
+    for (final PrintBlock block in document.visibleBlocks) {
+      if (block is PrintTableBlock) {
+        total += block.rows.length;
+      } else if (block is PrintApprovalBlock) {
+        total += block.records.length;
+      }
+    }
+    return total;
+  }
+
+  static Future<Uint8List> _buildDocumentInBackground({
+    required PrintDocument document,
+    required Map<String, Uint8List> resolvedImages,
+    required Uint8List? regularFontBytes,
+    required Uint8List? boldFontBytes,
+    required String emptyStateText,
+  }) async {
+    final pw.Font? regular = regularFontBytes != null && regularFontBytes.isNotEmpty
+        ? pw.Font.ttf(ByteData.sublistView(regularFontBytes))
+        : null;
+    final pw.Font? bold = boldFontBytes != null && boldFontBytes.isNotEmpty
+        ? pw.Font.ttf(ByteData.sublistView(boldFontBytes))
+        : regular;
+    final PdfDocumentEngine workerEngine = PdfDocumentEngine(
+      emptyStateText: emptyStateText,
+      isolateRowThreshold: 0,
+    );
+    final pw.Document pdf = pw.Document(
+      title: document.title,
+      creator: 'pdf_export_print 1.3.0',
+    );
+    workerEngine._appendDocumentPages(
+      pdf,
+      document,
+      resolvedImages,
+      regularOverride: regular,
+      boldOverride: bold,
+      titleFontOverride: bold ?? regular,
+    );
+    return pdf.save();
   }
 
   /// 批量构建多份单据并合并为多页 PDF（严格免疫 IO-05：逐单隔离异常，明确返回 `complete`/`partial`/`failed`）。
@@ -124,7 +215,7 @@ class PdfDocumentEngine {
 
       final pw.Document merged = pw.Document(
         title: batchTitle,
-        creator: 'pdf_export_print 1.2.1',
+        creator: 'pdf_export_print 1.3.0',
       );
       for (final entry in validDocs) {
         _appendDocumentPages(merged, entry.doc, entry.images);
@@ -177,12 +268,18 @@ class PdfDocumentEngine {
   void _appendDocumentPages(
     pw.Document pdf,
     PrintDocument document,
-    Map<String, Uint8List> resolvedImages,
-  ) {
+    Map<String, Uint8List> resolvedImages, {
+    pw.Font? regularOverride,
+    pw.Font? boldOverride,
+    pw.Font? titleFontOverride,
+  }) {
     final PrintThemeData theme = document.theme;
-    final pw.Font? regular = theme.regularFont ?? PdfFontRegistry.regularFont;
-    final pw.Font? bold = theme.boldFont ?? PdfFontRegistry.boldFont ?? regular;
-    final pw.Font? titleFont = theme.titleFont ?? bold ?? regular;
+    final pw.Font? regular =
+        regularOverride ?? theme.regularFont ?? PdfFontRegistry.regularFont;
+    final pw.Font? bold =
+        boldOverride ?? theme.boldFont ?? PdfFontRegistry.boldFont ?? regular;
+    final pw.Font? titleFont =
+        titleFontOverride ?? theme.titleFont ?? bold ?? regular;
 
     // 若顶层含 PrintRichHtmlBlock 且携带 pageSetupOverride，则尊重模板页面参数
     PrintPageSetup effectiveSetup = document.pageSetup;

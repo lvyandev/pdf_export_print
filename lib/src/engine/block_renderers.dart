@@ -370,7 +370,10 @@ class PrintBlockRenderers {
       alignedLabelCols = math.max(2, (totalGridCols * 0.25).round());
     } else {
       final int minSlot = nonFullSpans.reduce(math.min);
-      if (minSlot == 12 &&
+      final bool hasCustomLabelRatio =
+          (block.labelWidthRatio - 0.35).abs() > 0.001;
+      if (!hasCustomLabelRatio &&
+          minSlot == 12 &&
           totalGridCols == 24 &&
           sharedTwoColLabelCols != null) {
         alignedLabelCols = sharedTwoColLabelCols;
@@ -459,7 +462,8 @@ class PrintBlockRenderers {
           );
         } else if (itemSpan >= totalGridCols) {
           labelCols = math.min(itemSpan - 1, alignedLabelCols);
-        } else if (itemSpan == 12 &&
+        } else if ((block.labelWidthRatio - 0.35).abs() <= 0.001 &&
+            itemSpan == 12 &&
             totalGridCols == 24 &&
             sharedTwoColLabelCols != null) {
           labelCols = sharedTwoColLabelCols;

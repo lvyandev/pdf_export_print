@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../formatters/print_formatters.dart';
 import '../ir/print_block.dart';
 import '../ir/print_cell.dart';
@@ -5,6 +7,170 @@ import '../ir/print_document.dart';
 import '../ir/print_page_chrome.dart';
 import '../ir/print_page_setup.dart';
 import '../theme/print_theme.dart';
+
+/// 常用纸质签字栏预设集合。
+class PrintFooterPresets {
+  const PrintFooterPresets._();
+
+  /// 标准 3 栏纸质签字位：制单人 / 复核 / 审批。
+  static const List<PrintFooterItem> standard3 = <PrintFooterItem>[
+    PrintFooterItem(
+      key: 'maker',
+      label: '制单人',
+      value: PrintTextCell(''),
+      span: 8,
+    ),
+    PrintFooterItem(
+      key: 'reviewer',
+      label: '复核',
+      value: PrintTextCell(''),
+      span: 8,
+    ),
+    PrintFooterItem(
+      key: 'approver',
+      label: '审批',
+      value: PrintTextCell(''),
+      span: 8,
+    ),
+  ];
+
+  /// 财务 4 栏纸质签字位：制单人 / 审核 / 财务审核 / 批准。
+  static const List<PrintFooterItem> finance4 = <PrintFooterItem>[
+    PrintFooterItem(
+      key: 'maker',
+      label: '制单人',
+      value: PrintTextCell(''),
+      span: 6,
+    ),
+    PrintFooterItem(
+      key: 'auditor',
+      label: '审核',
+      value: PrintTextCell(''),
+      span: 6,
+    ),
+    PrintFooterItem(
+      key: 'financeAuditor',
+      label: '财务审核',
+      value: PrintTextCell(''),
+      span: 6,
+    ),
+    PrintFooterItem(
+      key: 'approver',
+      label: '批准',
+      value: PrintTextCell(''),
+      span: 6,
+    ),
+  ];
+}
+
+/// 模板自定义新增字段规格（对应 `web_framework` `statusCode != '01'` 的动态取值或固定文案字段）。
+class PrintCustomFieldSpec {
+  const PrintCustomFieldSpec({
+    required this.key,
+    required this.label,
+    this.value = '',
+    this.isDynamic = false,
+    this.span = 12,
+    this.visible = true,
+  });
+
+  final String key;
+  final String label;
+
+  /// 当 [isDynamic] 为 `true` 时表示从单据元数据/表单数据读取的键名；
+  /// 当 [isDynamic] 为 `false` 时表示固定展示文本。
+  final String value;
+
+  final bool isDynamic;
+  final int span;
+  final bool visible;
+
+  PrintCustomFieldSpec copyWith({
+    String? key,
+    String? label,
+    String? value,
+    bool? isDynamic,
+    int? span,
+    bool? visible,
+  }) {
+    return PrintCustomFieldSpec(
+      key: key ?? this.key,
+      label: label ?? this.label,
+      value: value ?? this.value,
+      isDynamic: isDynamic ?? this.isDynamic,
+      span: span ?? this.span,
+      visible: visible ?? this.visible,
+    );
+  }
+
+  Map<String, dynamic> toJson() => <String, dynamic>{
+    'key': key,
+    'label': label,
+    'value': value,
+    'isDynamic': isDynamic,
+    'span': span,
+    'visible': visible,
+  };
+
+  factory PrintCustomFieldSpec.fromJson(Map<String, dynamic> json) {
+    return PrintCustomFieldSpec(
+      key: (json['key'] ?? '').toString(),
+      label: (json['label'] ?? '').toString(),
+      value: (json['value'] ?? '').toString(),
+      isDynamic: json['isDynamic'] as bool? ?? false,
+      span: ((json['span'] as num?)?.toInt() ?? 12).clamp(1, 24),
+      visible: json['visible'] as bool? ?? true,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    return identical(this, other) ||
+        (other is PrintCustomFieldSpec &&
+            other.key == key &&
+            other.label == label &&
+            other.value == value &&
+            other.isDynamic == isDynamic &&
+            other.span == span &&
+            other.visible == visible);
+  }
+
+  @override
+  int get hashCode => Object.hash(key, label, value, isDynamic, span, visible);
+}
+
+/// 打印布局预设本地/远端持久化抽象接口。
+abstract class PrintPresetStore {
+  FutureOr<PrintLayoutPreset?> load(String key);
+  FutureOr<void> save(String key, PrintLayoutPreset preset);
+  FutureOr<void> remove(String key);
+}
+
+/// 内存态打印预设存储（便于单元测试与会话内记忆）。
+class InMemoryPrintPresetStore implements PrintPresetStore {
+  InMemoryPrintPresetStore([Map<String, PrintLayoutPreset>? initial])
+    : _storage = Map<String, PrintLayoutPreset>.of(
+        initial ?? const <String, PrintLayoutPreset>{},
+      );
+
+  final Map<String, PrintLayoutPreset> _storage;
+
+  @override
+  PrintLayoutPreset? load(String key) => _storage[key];
+
+  @override
+  void save(String key, PrintLayoutPreset preset) {
+    _storage[key] = preset;
+  }
+
+  @override
+  void remove(String key) {
+    _storage.remove(key);
+  }
+
+  bool containsKey(String key) => _storage.containsKey(key);
+  void clear() => _storage.clear();
+}
 
 /// 分区域边框开关配置（对应主表/明细子表/审批记录/页脚签字栏）。
 class PrintBorderRegions {
@@ -77,6 +243,7 @@ class PrintBlockPreset {
     this.columnOrder,
     this.hiddenColumns = const <String>{},
     this.columnWidthFlex = const <String, double>{},
+    this.customFields = const <PrintCustomFieldSpec>[],
   });
 
   final String id;
@@ -89,6 +256,7 @@ class PrintBlockPreset {
   final List<String>? columnOrder;
   final Set<String> hiddenColumns;
   final Map<String, double> columnWidthFlex;
+  final List<PrintCustomFieldSpec> customFields;
 
   PrintBlockPreset copyWith({
     String? id,
@@ -101,6 +269,7 @@ class PrintBlockPreset {
     List<String>? columnOrder,
     Set<String>? hiddenColumns,
     Map<String, double>? columnWidthFlex,
+    List<PrintCustomFieldSpec>? customFields,
   }) {
     return PrintBlockPreset(
       id: id ?? this.id,
@@ -113,6 +282,7 @@ class PrintBlockPreset {
       columnOrder: columnOrder ?? this.columnOrder,
       hiddenColumns: hiddenColumns ?? this.hiddenColumns,
       columnWidthFlex: columnWidthFlex ?? this.columnWidthFlex,
+      customFields: customFields ?? this.customFields,
     );
   }
 
@@ -127,17 +297,27 @@ class PrintBlockPreset {
     if (columnOrder != null) 'columnOrder': columnOrder,
     if (hiddenColumns.isNotEmpty) 'hiddenColumns': hiddenColumns.toList(),
     if (columnWidthFlex.isNotEmpty) 'columnWidthFlex': columnWidthFlex,
+    if (customFields.isNotEmpty)
+      'customFields': customFields
+          .map((PrintCustomFieldSpec c) => c.toJson())
+          .toList(),
   };
 
   factory PrintBlockPreset.fromJson(Map<String, dynamic> json) {
     List<String>? parseStringList(Object? raw) {
       if (raw is! List) return null;
-      return raw.where((Object? e) => e != null).map((Object? e) => e.toString()).toList();
+      return raw
+          .where((Object? e) => e != null)
+          .map((Object? e) => e.toString())
+          .toList();
     }
 
     Set<String> parseStringSet(Object? raw) {
       if (raw is! List) return const <String>{};
-      return raw.where((Object? e) => e != null).map((Object? e) => e.toString()).toSet();
+      return raw
+          .where((Object? e) => e != null)
+          .map((Object? e) => e.toString())
+          .toSet();
     }
 
     final Map<String, int> spans = <String, int>{};
@@ -160,6 +340,17 @@ class PrintBlockPreset {
       }
     }
 
+    final List<PrintCustomFieldSpec> custom = <PrintCustomFieldSpec>[];
+    if (json['customFields'] is List) {
+      for (final Object? item in json['customFields'] as List) {
+        if (item is Map) {
+          custom.add(
+            PrintCustomFieldSpec.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+
     return PrintBlockPreset(
       id: (json['id'] ?? '').toString(),
       visible: json['visible'] as bool? ?? true,
@@ -171,6 +362,7 @@ class PrintBlockPreset {
       columnOrder: parseStringList(json['columnOrder']),
       hiddenColumns: parseStringSet(json['hiddenColumns']),
       columnWidthFlex: flexes,
+      customFields: custom,
     );
   }
 }
@@ -188,6 +380,13 @@ class PrintLayoutPreset {
     this.hideEmptyColumns = false,
     this.autoTableSummary = false,
     this.showHeaderBarcode,
+    this.titleOverride,
+    this.companyNameOverride,
+    this.showCompanyName,
+    this.showHeaderLogo,
+    this.mainLabelWidthRatio,
+    this.showSignOffFooter,
+    this.customFooterItems,
     this.mainGridColumns,
     this.tableOverflowMode = PrintTableOverflowMode.autoFit,
     this.watermark,
@@ -212,6 +411,27 @@ class PrintLayoutPreset {
   /// 可选覆盖抬头右上角二维码/条码的显隐（`null` 保持文档原设置）。
   final bool? showHeaderBarcode;
 
+  /// 可选单据标题覆盖（同步覆盖 `PrintHeaderBlock.title` 与 `PrintDocument.title`）。
+  final String? titleOverride;
+
+  /// 可选公司抬头名称覆盖。
+  final String? companyNameOverride;
+
+  /// 是否显示公司抬头（`false` 时清空 `PrintHeaderBlock.companyName`）。
+  final bool? showCompanyName;
+
+  /// 是否显示企业 Logo（`false` 时清空 `PrintHeaderBlock.logo`）。
+  final bool? showHeaderLogo;
+
+  /// 可选主表标签列占比覆盖（钳制在 `0.18..0.55`）。
+  final double? mainLabelWidthRatio;
+
+  /// 是否显示底部纸质签字栏（`true` 时自动启用或合成 `PrintFooterBlock`，`false` 时隐藏）。
+  final bool? showSignOffFooter;
+
+  /// 可选自定义底部纸质签字栏项列表（配合 [showSignOffFooter] 生效）。
+  final List<PrintFooterItem>? customFooterItems;
+
   /// 主表动态列数覆盖（支持 `1` / `2` / `3` 列；`1` 列时所有字段整行合并单元格）。
   final int? mainGridColumns;
 
@@ -220,6 +440,30 @@ class PrintLayoutPreset {
 
   final PrintWatermarkConfig? watermark;
   final List<PrintBlockPreset> blocks;
+
+  /// 审批记录列键名双向归一（兼容 `web_framework` 与 `pdf_export_print` 标准键）。
+  static String normalizeApprovalColumnKey(String key) {
+    return switch (key.trim()) {
+      'autograph' => 'signature',
+      'assigneeName' => 'approver',
+      'executeDate' => 'time',
+      'approval' => 'action',
+      'comment' => 'opinion',
+      _ => key.trim(),
+    };
+  }
+
+  /// 将标准审批列键映射回 `web_framework` 约定键名（供编码输出使用）。
+  static String toWebFrameworkApprovalKey(String key) {
+    return switch (key.trim()) {
+      'signature' => 'autograph',
+      'approver' => 'assigneeName',
+      'time' => 'executeDate',
+      'action' => 'approval',
+      'opinion' => 'comment',
+      _ => key.trim(),
+    };
+  }
 
   /// 从现有 [PrintDocument] 提取当前布局快照，供工作台编辑或持久化保存。
   factory PrintLayoutPreset.fromDocument(
@@ -285,6 +529,10 @@ class PrintLayoutPreset {
                   .where((PrintApprovalColumn c) => !c.visible)
                   .map((PrintApprovalColumn c) => c.key)
                   .toSet(),
+              columnWidthFlex: <String, double>{
+                for (final PrintApprovalColumn col in block.columns)
+                  col.key: col.widthFlex,
+              },
             ),
           );
         case PrintFooterBlock():
@@ -364,15 +612,44 @@ class PrintLayoutPreset {
       for (final PrintBlockPreset p in blocks) p.id: p,
     };
 
-    // 1. 排序区块
-    final List<({PrintBlock block, int sortKey, int originalIndex})> entries =
-        <({PrintBlock block, int sortKey, int originalIndex})>[];
+    // 收集原始主表字段值作为动态自定义字段回退字典（优先使用 document.metadata）
+    final Map<String, String> fallbackGridValues = <String, String>{};
+    for (final PrintBlock b in document.blocks) {
+      if (b is PrintGridBlock) {
+        for (final PrintGridItem item in b.items) {
+          fallbackGridValues.putIfAbsent(item.key, () => item.value.plainText);
+        }
+      }
+    }
+
+    // 1. 排序区块（支持主表 main_grid、子表 table_ 前缀及审批/页脚智能匹配）
+    final List<
+      ({
+        PrintBlock block,
+        PrintBlockPreset? bp,
+        bool isFallbackMainGrid,
+        int sortKey,
+        int originalIndex,
+      })
+    > entries =
+        <
+          ({
+            PrintBlock block,
+            PrintBlockPreset? bp,
+            bool isFallbackMainGrid,
+            int sortKey,
+            int originalIndex,
+          })
+        >[];
     for (int i = 0; i < document.blocks.length; i++) {
       final PrintBlock block = document.blocks[i];
-      final PrintBlockPreset? preset = byId[block.id];
+      final ({PrintBlockPreset? preset, bool isFallbackMainGrid}) match =
+          _matchBlockPreset(block, byId);
       entries.add((
         block: block,
-        sortKey: preset?.order ?? (10000 + i),
+        bp: match.preset,
+        isFallbackMainGrid: match.isFallbackMainGrid,
+        sortKey: match.preset?.order ?? (10000 + i),
         originalIndex: i,
       ));
     }
@@ -381,18 +658,51 @@ class PrintLayoutPreset {
       return cmp != 0 ? cmp : a.originalIndex.compareTo(b.originalIndex);
     });
 
+    // 定位最后一个可见的回退匹配主表区块，用于挂载 main_grid 的 customFields（避免多分组重复追加）
+    int lastVisibleFallbackGridIdx = -1;
+    for (int i = 0; i < entries.length; i++) {
+      final entry = entries[i];
+      if (entry.block is PrintGridBlock &&
+          entry.isFallbackMainGrid &&
+          (entry.bp?.visible ?? entry.block.visible)) {
+        lastVisibleFallbackGridIdx = i;
+      }
+    }
+
+    final String? effectiveTitleOverride =
+        (titleOverride != null && titleOverride!.trim().isNotEmpty)
+            ? titleOverride!.trim()
+            : null;
+    final double? clampedLabelRatio = mainLabelWidthRatio?.clamp(0.18, 0.55);
+
     // 2. 应用每个区块的显隐、边框、字段/列排序与栅格宽度
+    bool hasFooterBlock = false;
     final List<PrintBlock> transformed = <PrintBlock>[];
-    for (final entry in entries) {
+    for (int idx = 0; idx < entries.length; idx++) {
+      final entry = entries[idx];
       final PrintBlock block = entry.block;
-      final PrintBlockPreset? bp = byId[block.id];
+      final PrintBlockPreset? bp = entry.bp;
       final bool effectiveVisible = bp?.visible ?? block.visible;
 
       switch (block) {
         case PrintHeaderBlock():
+          final bool hideCompany = showCompanyName == false;
+          final bool clearCompanyByOverride =
+              companyNameOverride != null &&
+              companyNameOverride!.trim().isEmpty;
+          final String? nextCompanyName =
+              (!hideCompany &&
+                      companyNameOverride != null &&
+                      companyNameOverride!.trim().isNotEmpty)
+                  ? companyNameOverride!.trim()
+                  : null;
           transformed.add(
             block.copyWith(
               visible: effectiveVisible,
+              title: effectiveTitleOverride,
+              companyName: nextCompanyName,
+              clearCompanyName: hideCompany || clearCompanyByOverride,
+              clearLogo: showHeaderLogo == false,
               clearBarcode: showHeaderBarcode == false,
             ),
           );
@@ -401,20 +711,51 @@ class PrintLayoutPreset {
           final bool showBorder =
               bp?.showBorder ?? borderRegions?.main ?? block.showBorder;
           final int? colsOverride = mainGridColumns?.clamp(1, 3);
+          final bool isFallback = entry.isFallbackMainGrid;
+
+          List<String>? scopedOrder;
+          if (bp?.fieldOrder != null && bp!.fieldOrder!.isNotEmpty) {
+            if (isFallback) {
+              final Set<String> blockKeys =
+                  block.items.map((PrintGridItem e) => e.key).toSet();
+              scopedOrder = bp.fieldOrder!
+                  .where((String k) => blockKeys.contains(k))
+                  .toList();
+            } else {
+              scopedOrder = bp.fieldOrder;
+            }
+          }
+
+          final Set<String>? fallbackMentionedKeys =
+              (isFallback && bp?.fieldOrder != null)
+                  ? bp!.fieldOrder!.toSet()
+                  : null;
+
           final List<PrintGridItem> reordered = _reorderByKey(
             block.items,
             (PrintGridItem item) => item.key,
-            bp?.fieldOrder,
+            scopedOrder,
           ).map((PrintGridItem item) {
-            bool userVisible = bp == null
-                ? item.visible
-                : !bp.hiddenFields.contains(item.key);
+            final bool isInFallbackScope = fallbackMentionedKeys == null ||
+                fallbackMentionedKeys.contains(item.key);
+            bool userVisible;
+            if (bp == null) {
+              userVisible = item.visible;
+            } else if (bp.hiddenFields.contains(item.key)) {
+              userVisible = false;
+            } else if (isInFallbackScope) {
+              userVisible = true;
+            } else {
+              userVisible = item.visible;
+            }
             if (userVisible &&
                 hideEmptyFields &&
                 _isCellEmpty(item.value)) {
               userVisible = false;
             }
-            final int? explicitFieldSpan = bp?.fieldSpans[item.key];
+
+            final int? explicitFieldSpan =
+                isInFallbackScope ? bp?.fieldSpans[item.key] : null;
             final int resolvedSpan;
             if (explicitFieldSpan != null) {
               resolvedSpan = explicitFieldSpan.clamp(1, 24);
@@ -426,12 +767,50 @@ class PrintLayoutPreset {
             } else {
               resolvedSpan = item.span.clamp(1, 24);
             }
+            // 严守 IO-02：绝不修改 item.authorizedVisible
             return item.copyWith(visible: userVisible, span: resolvedSpan);
           }).toList();
+
+          // 追加自定义字段：直接匹配时直接追加，回退匹配 main_grid 时仅追加至最后一个可见主表区块
+          final bool shouldAppendCustom = bp != null &&
+              bp.customFields.isNotEmpty &&
+              (!isFallback || idx == lastVisibleFallbackGridIdx);
+          if (shouldAppendCustom) {
+            final Set<String> existingKeys =
+                reordered.map((PrintGridItem e) => e.key).toSet();
+            for (final PrintCustomFieldSpec cf in bp.customFields) {
+              if (cf.key.isEmpty || existingKeys.contains(cf.key)) continue;
+              final Object? rawVal = cf.isDynamic
+                  ? (document.metadata.containsKey(cf.value)
+                      ? document.metadata[cf.value]
+                      : fallbackGridValues[cf.value])
+                  : cf.value;
+              final PrintCellValue cell = PrintTextCell.fromDynamic(rawVal);
+              bool cfVisible = cf.visible && !bp.hiddenFields.contains(cf.key);
+              if (cfVisible && hideEmptyFields && _isCellEmpty(cell)) {
+                cfVisible = false;
+              }
+              final int cfSpan =
+                  (bp.fieldSpans[cf.key] ?? cf.span).clamp(1, 24);
+              reordered.add(
+                PrintGridItem(
+                  key: cf.key,
+                  label: cf.label,
+                  value: cell,
+                  span: cfSpan,
+                  visible: cfVisible,
+                  authorizedVisible: true,
+                ),
+              );
+              existingKeys.add(cf.key);
+            }
+          }
+
           transformed.add(
             block.copyWith(
               visible: effectiveVisible,
               showBorder: showBorder,
+              labelWidthRatio: clampedLabelRatio ?? block.labelWidthRatio,
               items: reordered,
             ),
           );
@@ -448,6 +827,7 @@ class PrintLayoutPreset {
                 ? col.visible
                 : !bp.hiddenColumns.contains(col.key);
             final double flex = bp?.columnWidthFlex[col.key] ?? col.widthFlex;
+            // 严守 IO-02：绝不修改 col.authorizedVisible
             return col.copyWith(
               visible: userVisible,
               widthFlex: flex > 0 ? flex : col.widthFlex,
@@ -514,15 +894,33 @@ class PrintLayoutPreset {
         case PrintApprovalBlock():
           final bool showBorder =
               bp?.showBorder ?? borderRegions?.approval ?? block.showBorder;
+          final List<String>? normalizedOrder = bp?.columnOrder
+              ?.map(normalizeApprovalColumnKey)
+              .toList();
+          final Set<String> normalizedHidden = bp == null
+              ? const <String>{}
+              : bp.hiddenColumns.map(normalizeApprovalColumnKey).toSet();
+          final Map<String, double> normalizedWidths = <String, double>{
+            if (bp != null)
+              for (final MapEntry<String, double> e
+                  in bp.columnWidthFlex.entries)
+                normalizeApprovalColumnKey(e.key): e.value,
+          };
+
           final List<PrintApprovalColumn> reordered = _reorderByKey(
             block.columns,
-            (PrintApprovalColumn col) => col.key,
-            bp?.columnOrder,
+            (PrintApprovalColumn col) => normalizeApprovalColumnKey(col.key),
+            normalizedOrder,
           ).map((PrintApprovalColumn col) {
+            final String normKey = normalizeApprovalColumnKey(col.key);
             final bool userVisible = bp == null
                 ? col.visible
-                : !bp.hiddenColumns.contains(col.key);
-            return col.copyWith(visible: userVisible);
+                : !normalizedHidden.contains(normKey);
+            final double flex = normalizedWidths[normKey] ?? col.widthFlex;
+            return col.copyWith(
+              visible: userVisible,
+              widthFlex: flex > 0 ? flex : col.widthFlex,
+            );
           }).toList();
           transformed.add(
             block.copyWith(
@@ -533,31 +931,74 @@ class PrintLayoutPreset {
           );
 
         case PrintFooterBlock():
+          hasFooterBlock = true;
           final bool showBorder =
               bp?.showBorder ?? borderRegions?.footer ?? block.showBorder;
-          final List<PrintFooterItem> reordered = _reorderByKey(
-            block.items,
-            (PrintFooterItem item) => item.key,
-            bp?.fieldOrder,
-          ).map((PrintFooterItem item) {
-            final bool userVisible = bp == null
-                ? item.visible
-                : !bp.hiddenFields.contains(item.key);
-            final int span =
-                (bp?.fieldSpans[item.key] ?? item.span).clamp(1, 24);
-            return item.copyWith(visible: userVisible, span: span);
-          }).toList();
+          final bool footerVisible = showSignOffFooter ?? effectiveVisible;
+          final List<PrintFooterItem> resolvedItems;
+          if (customFooterItems != null && customFooterItems!.isNotEmpty) {
+            resolvedItems = List<PrintFooterItem>.of(customFooterItems!);
+          } else {
+            final List<PrintFooterItem> baseItems = _reorderByKey(
+              block.items,
+              (PrintFooterItem item) => item.key,
+              bp?.fieldOrder,
+            ).map((PrintFooterItem item) {
+              final bool userVisible = bp == null
+                  ? item.visible
+                  : !bp.hiddenFields.contains(item.key);
+              final int span =
+                  (bp?.fieldSpans[item.key] ?? item.span).clamp(1, 24);
+              return item.copyWith(visible: userVisible, span: span);
+            }).toList();
+            if (bp != null && bp.customFields.isNotEmpty) {
+              final Set<String> existingKeys =
+                  baseItems.map((PrintFooterItem e) => e.key).toSet();
+              for (final PrintCustomFieldSpec cf in bp.customFields) {
+                if (cf.key.isEmpty || existingKeys.contains(cf.key)) continue;
+                final Object? rawVal = cf.isDynamic
+                    ? (document.metadata.containsKey(cf.value)
+                        ? document.metadata[cf.value]
+                        : fallbackGridValues[cf.value])
+                    : cf.value;
+                baseItems.add(
+                  PrintFooterItem(
+                    key: cf.key,
+                    label: cf.label,
+                    value: PrintTextCell.fromDynamic(rawVal),
+                    span: (bp.fieldSpans[cf.key] ?? cf.span).clamp(1, 24),
+                    visible: cf.visible && !bp.hiddenFields.contains(cf.key),
+                  ),
+                );
+                existingKeys.add(cf.key);
+              }
+            }
+            resolvedItems = baseItems;
+          }
           transformed.add(
             block.copyWith(
-              visible: effectiveVisible,
+              visible: footerVisible,
               showBorder: showBorder,
-              items: reordered,
+              items: resolvedItems,
             ),
           );
 
         default:
           transformed.add(block.copyWithVisibility(effectiveVisible));
       }
+    }
+
+    // 若原文档无 PrintFooterBlock，但预设显式开启纸质签字栏，则在末尾合成
+    if (!hasFooterBlock && showSignOffFooter == true) {
+      transformed.add(
+        PrintFooterBlock(
+          id: 'footer',
+          items: (customFooterItems != null && customFooterItems!.isNotEmpty)
+              ? List<PrintFooterItem>.of(customFooterItems!)
+              : PrintFooterPresets.standard3,
+          showBorder: borderRegions?.footer ?? false,
+        ),
+      );
     }
 
     final PrintThemeData nextTheme = themePreset != null
@@ -575,11 +1016,47 @@ class PrintLayoutPreset {
     );
 
     return document.copyWith(
+      title: effectiveTitleOverride ?? document.title,
       blocks: transformed,
       theme: nextTheme,
       pageSetup: pageSetup ?? document.pageSetup,
       chrome: nextChrome,
     );
+  }
+
+  static ({PrintBlockPreset? preset, bool isFallbackMainGrid})
+  _matchBlockPreset(
+    PrintBlock block,
+    Map<String, PrintBlockPreset> byId,
+  ) {
+    final PrintBlockPreset? direct = byId[block.id];
+    if (direct != null) {
+      return (preset: direct, isFallbackMainGrid: false);
+    }
+    switch (block) {
+      case PrintGridBlock():
+        final PrintBlockPreset? mainFallback = byId['main_grid'];
+        return (
+          preset: mainFallback,
+          isFallbackMainGrid: mainFallback != null,
+        );
+      case PrintTableBlock():
+        if (block.id.startsWith('table_')) {
+          final String stripped = block.id.substring('table_'.length);
+          final PrintBlockPreset? strippedMatch = byId[stripped];
+          if (strippedMatch != null) {
+            return (preset: strippedMatch, isFallbackMainGrid: false);
+          }
+        }
+        final PrintBlockPreset? prefixedMatch = byId['table_${block.id}'];
+        return (preset: prefixedMatch, isFallbackMainGrid: false);
+      case PrintApprovalBlock():
+        return (preset: byId['approval'], isFallbackMainGrid: false);
+      case PrintFooterBlock():
+        return (preset: byId['footer'], isFallbackMainGrid: false);
+      default:
+        return (preset: null, isFallbackMainGrid: false);
+    }
   }
 
   static bool _isCellEmpty(PrintCellValue cell) {
@@ -635,6 +1112,17 @@ class PrintLayoutPreset {
     bool? hideEmptyColumns,
     bool? autoTableSummary,
     bool? showHeaderBarcode,
+    String? titleOverride,
+    bool clearTitleOverride = false,
+    String? companyNameOverride,
+    bool clearCompanyNameOverride = false,
+    bool? showCompanyName,
+    bool? showHeaderLogo,
+    double? mainLabelWidthRatio,
+    bool clearMainLabelWidthRatio = false,
+    bool? showSignOffFooter,
+    List<PrintFooterItem>? customFooterItems,
+    bool clearCustomFooterItems = false,
     int? mainGridColumns,
     PrintTableOverflowMode? tableOverflowMode,
     PrintWatermarkConfig? watermark,
@@ -651,6 +1139,20 @@ class PrintLayoutPreset {
       hideEmptyColumns: hideEmptyColumns ?? this.hideEmptyColumns,
       autoTableSummary: autoTableSummary ?? this.autoTableSummary,
       showHeaderBarcode: showHeaderBarcode ?? this.showHeaderBarcode,
+      titleOverride:
+          clearTitleOverride ? null : (titleOverride ?? this.titleOverride),
+      companyNameOverride: clearCompanyNameOverride
+          ? null
+          : (companyNameOverride ?? this.companyNameOverride),
+      showCompanyName: showCompanyName ?? this.showCompanyName,
+      showHeaderLogo: showHeaderLogo ?? this.showHeaderLogo,
+      mainLabelWidthRatio: clearMainLabelWidthRatio
+          ? null
+          : (mainLabelWidthRatio ?? this.mainLabelWidthRatio),
+      showSignOffFooter: showSignOffFooter ?? this.showSignOffFooter,
+      customFooterItems: clearCustomFooterItems
+          ? null
+          : (customFooterItems ?? this.customFooterItems),
       mainGridColumns: mainGridColumns ?? this.mainGridColumns,
       tableOverflowMode: tableOverflowMode ?? this.tableOverflowMode,
       watermark: watermark ?? this.watermark,
@@ -669,6 +1171,18 @@ class PrintLayoutPreset {
     if (hideEmptyColumns) 'hideEmptyColumns': hideEmptyColumns,
     if (autoTableSummary) 'autoTableSummary': autoTableSummary,
     if (showHeaderBarcode != null) 'showHeaderBarcode': showHeaderBarcode,
+    if (titleOverride != null) 'titleOverride': titleOverride,
+    if (companyNameOverride != null)
+      'companyNameOverride': companyNameOverride,
+    if (showCompanyName != null) 'showCompanyName': showCompanyName,
+    if (showHeaderLogo != null) 'showHeaderLogo': showHeaderLogo,
+    if (mainLabelWidthRatio != null)
+      'mainLabelWidthRatio': mainLabelWidthRatio,
+    if (showSignOffFooter != null) 'showSignOffFooter': showSignOffFooter,
+    if (customFooterItems != null)
+      'customFooterItems': customFooterItems!
+          .map((PrintFooterItem e) => e.toJson())
+          .toList(),
     if (mainGridColumns != null) 'mainGridColumns': mainGridColumns,
     if (tableOverflowMode != PrintTableOverflowMode.autoFit)
       'tableOverflowMode': tableOverflowMode.name,
@@ -694,6 +1208,19 @@ class PrintLayoutPreset {
         }
       }
     }
+    List<PrintFooterItem>? footerItems;
+    if (json['customFooterItems'] is List) {
+      footerItems = <PrintFooterItem>[];
+      for (final Object? item in json['customFooterItems'] as List) {
+        if (item is Map) {
+          footerItems.add(
+            PrintFooterItem.fromJson(Map<String, dynamic>.from(item)),
+          );
+        }
+      }
+    }
+    final double? rawLabelRatio = (json['mainLabelWidthRatio'] as num?)
+        ?.toDouble();
     return PrintLayoutPreset(
       id: (json['id'] ?? 'preset').toString(),
       name: (json['name'] ?? '默认布局').toString(),
@@ -713,6 +1240,13 @@ class PrintLayoutPreset {
       hideEmptyColumns: json['hideEmptyColumns'] as bool? ?? false,
       autoTableSummary: json['autoTableSummary'] as bool? ?? false,
       showHeaderBarcode: json['showHeaderBarcode'] as bool?,
+      titleOverride: json['titleOverride']?.toString(),
+      companyNameOverride: json['companyNameOverride']?.toString(),
+      showCompanyName: json['showCompanyName'] as bool?,
+      showHeaderLogo: json['showHeaderLogo'] as bool?,
+      mainLabelWidthRatio: rawLabelRatio?.clamp(0.18, 0.55),
+      showSignOffFooter: json['showSignOffFooter'] as bool?,
+      customFooterItems: footerItems,
       mainGridColumns: (json['mainGridColumns'] as num?)?.toInt().clamp(1, 3),
       tableOverflowMode: PrintTableOverflowMode.values.firstWhere(
         (PrintTableOverflowMode m) => m.name == json['tableOverflowMode'],

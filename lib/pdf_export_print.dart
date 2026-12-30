@@ -35,3 +35,6 @@ export 'src/engine/block_renderers.dart';
 export 'src/engine/pdf_document_engine.dart';
 export 'src/engine/pdf_image_loader.dart';
 export 'src/engine/span_grid_renderer.dart';
+
+// 6. 本地化委托（零 Material 依赖，便于宿主在 MaterialApp 顶层直接注册）
+export 'src/ui/print_studio_localizations.dart';

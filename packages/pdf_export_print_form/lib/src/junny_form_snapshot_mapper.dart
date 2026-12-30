@@ -25,6 +25,7 @@ class JunnyFormPrintMapper {
     String? companyName,
     PrintImageSource? logo,
     PrintBarcodeSpec? barcode,
+    Map<String, bool>? subtableVisibilityOverrides,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
@@ -73,7 +74,12 @@ class JunnyFormPrintMapper {
     }
 
     final List<PrintFormSubtable> subtables = snapshot.subtables
-        .map((JunnyFormSubtableSnapshot t) => _mapSubtable(t))
+        .map(
+          (JunnyFormSubtableSnapshot t) => _mapSubtable(
+            t,
+            visibilityOverrides: subtableVisibilityOverrides,
+          ),
+        )
         .toList();
 
     final List<PrintAttachmentItem> attachments = <PrintAttachmentItem>[];
@@ -136,6 +142,7 @@ class JunnyFormPrintMapper {
     String? companyName,
     PrintImageSource? logo,
     PrintBarcodeSpec? barcode,
+    Map<String, bool>? subtableVisibilityOverrides,
     List<PrintApprovalRecord> approvals = const <PrintApprovalRecord>[],
     List<PrintFooterItem> footerItems = const <PrintFooterItem>[],
     JunnyPrintAttachmentUrlResolver? attachmentUrlResolver,
@@ -155,6 +162,7 @@ class JunnyFormPrintMapper {
       companyName: companyName,
       logo: logo,
       barcode: barcode,
+      subtableVisibilityOverrides: subtableVisibilityOverrides,
       approvals: approvals,
       footerItems: footerItems,
       attachmentUrlResolver: attachmentUrlResolver,
@@ -201,7 +209,10 @@ class JunnyFormPrintMapper {
     return field.rawValue;
   }
 
-  static PrintFormSubtable _mapSubtable(JunnyFormSubtableSnapshot subtable) {
+  static PrintFormSubtable _mapSubtable(
+    JunnyFormSubtableSnapshot subtable, {
+    Map<String, bool>? visibilityOverrides,
+  }) {
     final List<PrintFormSubtableColumn> columns = subtable.columns
         .map(
           (JunnyFormSubtableColumnSnapshot c) => PrintFormSubtableColumn(
@@ -251,17 +262,23 @@ class JunnyFormPrintMapper {
       return mapped;
     }).toList();
 
+    final String subtableId = subtable.tableCode.isNotEmpty
+        ? subtable.tableCode
+        : subtable.fieldName;
+    final bool defaultVisible = subtable.visible &&
+        (subtable.printMeta == null || subtable.printMeta!.printable);
+    final bool? visOverride = visibilityOverrides?[subtableId] ??
+        visibilityOverrides?[subtable.fieldName];
+
     return PrintFormSubtable(
-      id: subtable.tableCode.isNotEmpty
-          ? subtable.tableCode
-          : subtable.fieldName,
+      id: subtableId,
       title: subtable.label,
       sectionId: subtable.sectionId,
       columns: columns,
       rows: rows,
       order: subtable.order,
-      visible: subtable.visible &&
-          (subtable.printMeta == null || subtable.printMeta!.printable),
+      visible: visOverride ?? defaultVisible,
+      // 严守 IO-02：subtableVisibilityOverrides 仅影响业务 visible，绝不突破 authorizedVisible
       authorizedVisible: subtable.authorizedVisible,
     );
   }

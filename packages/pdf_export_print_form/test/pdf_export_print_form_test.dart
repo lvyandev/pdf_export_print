@@ -257,5 +257,161 @@ void main() {
 
       expect(find.text('STUDIO:物资采购申请单'), findsOneWidget);
     });
+
+    test('subtableVisibilityOverrides hides conditional subtable while strictly enforcing IO-02', () {
+      final JunnyFormSchema schemaWithTwoSubtables = JunnyFormSchema(
+        title: '双子表条件打印单',
+        sections: const <JunnyFormSectionSchema>[
+          JunnyFormSectionSchema(id: 'base', title: '基础信息', order: 1),
+        ],
+        fields: <JunnyFormFieldSchema>[
+          const JunnyFormFieldSchema(
+            name: 'docNo',
+            title: '单据编号',
+            sectionId: 'base',
+            order: 1,
+          ),
+          JunnyFormFieldSchema(
+            name: 'deductions',
+            title: '审核扣减明细',
+            kind: JunnyFormFieldKind.subtable,
+            sectionId: 'base',
+            order: 2,
+            subtableCode: 'deduction_list',
+            subtableColumns: const <JunnySubtableColumnSchema>[
+              JunnySubtableColumnSchema(key: 'reason', title: '扣减原因'),
+            ],
+          ),
+          JunnyFormFieldSchema(
+            name: 'secretSub',
+            title: '内部保密成本子表',
+            kind: JunnyFormFieldKind.subtable,
+            sectionId: 'base',
+            order: 3,
+            subtableCode: 'secret_cost_list',
+            authorizedVisible: false, // IO-02 权限隐藏
+            subtableColumns: const <JunnySubtableColumnSchema>[
+              JunnySubtableColumnSchema(key: 'cost', title: '内部成本'),
+            ],
+          ),
+        ],
+      );
+
+      final Map<String, dynamic> data = <String, dynamic>{
+        'docNo': 'DOC-100',
+        'deductions': <Map<String, dynamic>>[
+          <String, dynamic>{'reason': '延期扣款'},
+        ],
+        'secretSub': <Map<String, dynamic>>[
+          <String, dynamic>{'cost': 9999},
+        ],
+      };
+
+      // 默认可见 deduction_list，不可见 secret_cost_list
+      final PrintDocument defaultDoc = schemaWithTwoSubtables.toPrintDocument(
+        data,
+        theme: offlineTestTheme(),
+      );
+      expect(
+        defaultDoc.blocks
+            .whereType<PrintTableBlock>()
+            .map((PrintTableBlock t) => t.id)
+            .toList(),
+        <String>['deduction_list'],
+      );
+
+      // subtableVisibilityOverrides 隐藏 deduction_list 且尝试强制开启无权子表 secret_cost_list
+      final PrintDocument overriddenDoc = schemaWithTwoSubtables.toPrintDocument(
+        data,
+        theme: offlineTestTheme(),
+        subtableVisibilityOverrides: const <String, bool>{
+          'deduction_list': false,
+          'secret_cost_list': true, // IO-02 绝不允许突破
+        },
+      );
+      expect(overriddenDoc.blocks.whereType<PrintTableBlock>(), isEmpty);
+
+      // Controller 侧同步支持 subtableVisibilityOverrides
+      final JunnyFormController controller = JunnyFormController(
+        initialValue: data,
+        schema: schemaWithTwoSubtables,
+      );
+      addTearDown(controller.dispose);
+      final PrintDocument ctrlDoc = controller.toPrintDocument(
+        theme: offlineTestTheme(),
+        subtableVisibilityOverrides: const <String, bool>{
+          'deduction_list': false,
+        },
+      );
+      expect(ctrlDoc.blocks.whereType<PrintTableBlock>(), isEmpty);
+    });
+
+    testWidgets('openPrintPreview passes through availablePresets, onPresetSelected, onSavePreset & presetStore', (
+      WidgetTester tester,
+    ) async {
+      final JunnyFormController controller = JunnyFormController(
+        initialValue: buildSampleData(),
+        schema: buildOrderSchema(),
+      );
+      addTearDown(controller.dispose);
+
+      final InMemoryPrintPresetStore store = InMemoryPrintPresetStore();
+      PrintLayoutPreset? savedPreset;
+
+      tester.view.physicalSize = const Size(1280, 860);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (BuildContext context) {
+              return Scaffold(
+                body: ElevatedButton(
+                  onPressed: () {
+                    controller.openPrintPreview(
+                      context,
+                      theme: offlineTestTheme(),
+                      localizations: const PrintStudioLocalizations.zh(),
+                      availablePresets: const <PrintLayoutPreset>[
+                        PrintLayoutPreset(
+                          id: 'tpl_a',
+                          name: '采购标准模板',
+                          titleOverride: '采购模板标题A',
+                        ),
+                      ],
+                      onPresetSelected: (PrintLayoutPreset p) => p,
+                      onSavePreset: (PrintLayoutPreset p) => savedPreset = p,
+                      presetStore: store,
+                      persistenceKey: 'form_bridge_pref',
+                      previewBuilder: (
+                        BuildContext _,
+                        Future<Uint8List> Function() _,
+                        PrintDocument doc,
+                        PrintPageSetup _,
+                      ) => Center(child: Text('BRIDGE:${doc.title}')),
+                    );
+                  },
+                  child: const Text('启动桥接预览'),
+                ),
+              );
+            },
+          ),
+        ),
+      );
+
+      await tester.tap(find.text('启动桥接预览'));
+      await tester.pumpAndSettle();
+
+      // 切换透传的后端模板并保存
+      await tester.tap(find.text('采购标准模板'));
+      await tester.pumpAndSettle();
+      expect(find.text('BRIDGE:采购模板标题A'), findsOneWidget);
+
+      await tester.tap(find.text('保存配置'));
+      await tester.pumpAndSettle();
+      expect(savedPreset?.id, 'tpl_a');
+      expect(store.containsKey('form_bridge_pref'), isTrue);
+    });
   });
 }

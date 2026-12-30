@@ -29,6 +29,7 @@ typedef PrintPdfPreviewBuilder =
 /// - **宽屏（`>= 600px`）**：左侧可折叠 [LayoutConfigPanel] + 右侧真矢量 PDF 实时预览；
 /// - **窄屏（`< 600px`）**：全屏真矢量 PDF 预览 + 底部操作栏（配置抽屉、打印、导出）；
 /// - 遵循联小君设计规范（纯矢量图标零 Emoji、Light/Dark 完整适配、`320×640 @ 2.0x` 零溢出）；
+/// - 支持多打印模板切换（[availablePresets] + [onPresetSelected]）、本地偏好持久化记忆（[presetStore] + [persistenceKey]）与显式保存（[onSavePreset]）；
 /// - 支持单单据与批量多单据模式（含 [BatchDocumentPager] 部分失败提示横幅，免疫 IO-05）。
 class PrintPreviewStudio extends StatefulWidget {
   const PrintPreviewStudio({
@@ -37,6 +38,11 @@ class PrintPreviewStudio extends StatefulWidget {
     this.batchDocuments,
     this.batchResult,
     this.initialPreset,
+    this.availablePresets = const <PrintLayoutPreset>[],
+    this.onPresetSelected,
+    this.onSavePreset,
+    this.presetStore,
+    this.persistenceKey,
     this.onPresetChanged,
     this.onPrint,
     this.onShare,
@@ -62,6 +68,23 @@ class PrintPreviewStudio extends StatefulWidget {
   final BatchPrintResult? batchResult;
 
   final PrintLayoutPreset? initialPreset;
+
+  /// 可选多模板列表（如后端多套打印模板），非空时在配置面板展示「打印模板」选择条。
+  final List<PrintLayoutPreset> availablePresets;
+
+  /// 切换模板时的可选异步拉取/解析钩子（返回更新后的完整预设，返回 `null` 则直接应用 `selected`）。
+  final FutureOr<PrintLayoutPreset?> Function(PrintLayoutPreset selected)?
+  onPresetSelected;
+
+  /// 可选显式「保存配置」回调（如写回后端模板或本地收藏）。
+  final FutureOr<void> Function(PrintLayoutPreset preset)? onSavePreset;
+
+  /// 可选本地偏好存储实现（搭配 [persistenceKey] 实现打开自动恢复、变更防抖落盘、重置自动清理）。
+  final PrintPresetStore? presetStore;
+
+  /// 持久化偏好键名（如 `'print_pref_purchase_order'`）。
+  final String? persistenceKey;
+
   final ValueChanged<PrintLayoutPreset>? onPresetChanged;
   final FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)?
   onPrint;
@@ -93,12 +116,17 @@ class PrintPreviewStudio extends StatefulWidget {
 class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   late PrintLayoutPreset _preset;
   late PrintLayoutPreset _defaultPreset;
+  String? _selectedPresetId;
   int _currentDocIndex = 0;
   bool _configDrawerOpenWide = true;
   int _previewRevision = 0;
   Timer? _debounceTimer;
+  Timer? _persistTimer;
   bool _actionBusy = false;
   bool _previewAllRows = false;
+  bool _userEdited = false;
+  bool _loadingTemplate = false;
+  bool _savingPreset = false;
 
   List<PrintDocument> get _allDocuments {
     final List<PrintDocument>? batch = widget.batchDocuments;
@@ -113,6 +141,11 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   }
 
   PrintDocument get _effectiveDocument => _preset.applyTo(_baseDocument);
+
+  bool get _hasPersistence =>
+      widget.presetStore != null &&
+      widget.persistenceKey != null &&
+      widget.persistenceKey!.isNotEmpty;
 
   int _countTableRows(PrintDocument doc) {
     int total = 0;
@@ -163,6 +196,38 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     _configDrawerOpenWide = widget.showConfigPanel;
     _defaultPreset = PrintLayoutPreset.fromDocument(_baseDocument);
     _preset = widget.initialPreset ?? _defaultPreset;
+    _selectedPresetId = _inferSelectedPresetId(_preset);
+    _initLoadPersistedPreset();
+  }
+
+  String? _inferSelectedPresetId(PrintLayoutPreset preset) {
+    for (final PrintLayoutPreset tpl in widget.availablePresets) {
+      if (tpl.id == preset.id) return tpl.id;
+    }
+    return null;
+  }
+
+  void _initLoadPersistedPreset() {
+    if (!_hasPersistence) return;
+    final FutureOr<PrintLayoutPreset?> result = widget.presetStore!.load(
+      widget.persistenceKey!,
+    );
+    if (result is Future<PrintLayoutPreset?>) {
+      unawaited(
+        result.then((PrintLayoutPreset? saved) {
+          if (!mounted || _userEdited || saved == null) return;
+          setState(() {
+            _preset = saved;
+            _selectedPresetId = _inferSelectedPresetId(saved);
+            _previewRevision++;
+          });
+          widget.onPresetChanged?.call(saved);
+        }).catchError((Object _) {}),
+      );
+    } else if (result != null) {
+      _preset = result;
+      _selectedPresetId = _inferSelectedPresetId(result);
+    }
   }
 
   @override
@@ -170,28 +235,149 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.document.id != widget.document.id) {
       _currentDocIndex = 0;
+      _userEdited = false;
       _defaultPreset = PrintLayoutPreset.fromDocument(_baseDocument);
       _preset = widget.initialPreset ?? _defaultPreset;
+      _selectedPresetId = _inferSelectedPresetId(_preset);
       _previewRevision++;
+      _initLoadPersistedPreset();
     }
   }
 
   @override
   void dispose() {
     _debounceTimer?.cancel();
+    _persistTimer?.cancel();
     super.dispose();
   }
 
-  void _handlePresetChanged(PrintLayoutPreset next) {
+  void _handlePresetChanged(PrintLayoutPreset next, {bool persist = true}) {
+    _userEdited = true;
     setState(() {
       _preset = next;
     });
     widget.onPresetChanged?.call(next);
     _schedulePreviewRefresh();
+    if (persist) {
+      _schedulePersist(next);
+    }
+  }
+
+  Future<void> _handleTemplateSelected(
+    PrintLayoutPreset? selected, {
+    StateSetter? sheetSetState,
+  }) async {
+    _userEdited = true;
+    if (selected == null) {
+      setState(() {
+        _selectedPresetId = null;
+        _preset = _defaultPreset;
+      });
+      sheetSetState?.call(() {});
+      widget.onPresetChanged?.call(_defaultPreset);
+      _schedulePreviewRefresh();
+      _schedulePersist(_defaultPreset);
+      return;
+    }
+
+    PrintLayoutPreset resolved = selected;
+    if (widget.onPresetSelected != null) {
+      setState(() => _loadingTemplate = true);
+      sheetSetState?.call(() {});
+      try {
+        final PrintLayoutPreset? fetched = await widget.onPresetSelected!(
+          selected,
+        );
+        if (!mounted) return;
+        if (fetched != null) {
+          resolved = fetched;
+        }
+      } finally {
+        if (mounted) {
+          setState(() => _loadingTemplate = false);
+          sheetSetState?.call(() {});
+        }
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      _selectedPresetId = resolved.id;
+      _preset = resolved;
+    });
+    sheetSetState?.call(() {});
+    widget.onPresetChanged?.call(resolved);
+    _schedulePreviewRefresh();
+    _schedulePersist(resolved);
   }
 
   void _handleReset() {
-    _handlePresetChanged(_defaultPreset);
+    _userEdited = true;
+    _persistTimer?.cancel();
+    if (_hasPersistence) {
+      final FutureOr<void> rm = widget.presetStore!.remove(
+        widget.persistenceKey!,
+      );
+      if (rm is Future<void>) {
+        unawaited(rm.catchError((Object _) {}));
+      }
+    }
+    setState(() {
+      _selectedPresetId = null;
+      _preset = _defaultPreset;
+    });
+    widget.onPresetChanged?.call(_defaultPreset);
+    _schedulePreviewRefresh();
+  }
+
+  Future<void> _handleSavePreset(
+    PrintStudioLocalizations l10n, {
+    StateSetter? sheetSetState,
+  }) async {
+    if (_savingPreset || widget.onSavePreset == null) return;
+    setState(() => _savingPreset = true);
+    sheetSetState?.call(() {});
+    try {
+      await widget.onSavePreset!(_preset);
+      if (_hasPersistence) {
+        await widget.presetStore!.save(widget.persistenceKey!, _preset);
+      }
+      if (!mounted) return;
+      final ScaffoldMessengerState? messenger = ScaffoldMessenger.maybeOf(
+        context,
+      );
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(l10n.savedSuccessTip),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+    } finally {
+      if (mounted) {
+        setState(() => _savingPreset = false);
+        sheetSetState?.call(() {});
+      }
+    }
+  }
+
+  void _schedulePersist(PrintLayoutPreset preset) {
+    if (!_hasPersistence) return;
+    _persistTimer?.cancel();
+    void doSave() {
+      if (!mounted || !_hasPersistence) return;
+      final FutureOr<void> res = widget.presetStore!.save(
+        widget.persistenceKey!,
+        preset,
+      );
+      if (res is Future<void>) {
+        unawaited(res.catchError((Object _) {}));
+      }
+    }
+
+    if (widget.debounceDuration <= Duration.zero) {
+      doSave();
+      return;
+    }
+    _persistTimer = Timer(widget.debounceDuration, doSave);
   }
 
   void _schedulePreviewRefresh() {
@@ -323,6 +509,26 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                     child: LayoutConfigPanel(
                       document: _baseDocument,
                       preset: _preset,
+                      availablePresets: widget.availablePresets,
+                      selectedPresetId: _selectedPresetId,
+                      isTemplateLoading: _loadingTemplate,
+                      onTemplateSelected: (PrintLayoutPreset? selected) {
+                        unawaited(
+                          _handleTemplateSelected(
+                            selected,
+                            sheetSetState: sheetSetState,
+                          ),
+                        );
+                      },
+                      onSave: widget.onSavePreset == null
+                          ? null
+                          : () => unawaited(
+                              _handleSavePreset(
+                                l10n,
+                                sheetSetState: sheetSetState,
+                              ),
+                            ),
+                      isSaving: _savingPreset,
                       localizations: l10n,
                       onPresetChanged: (PrintLayoutPreset next) {
                         _handlePresetChanged(next);
@@ -469,6 +675,20 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                                 child: LayoutConfigPanel(
                                   document: _baseDocument,
                                   preset: _preset,
+                                  availablePresets: widget.availablePresets,
+                                  selectedPresetId: _selectedPresetId,
+                                  isTemplateLoading: _loadingTemplate,
+                                  onTemplateSelected: (
+                                    PrintLayoutPreset? selected,
+                                  ) => unawaited(
+                                    _handleTemplateSelected(selected),
+                                  ),
+                                  onSave: widget.onSavePreset == null
+                                      ? null
+                                      : () => unawaited(
+                                          _handleSavePreset(l10n),
+                                        ),
+                                  isSaving: _savingPreset,
                                   localizations: l10n,
                                   onPresetChanged: _handlePresetChanged,
                                   onReset: _handleReset,
@@ -794,6 +1014,12 @@ Future<void> showPrintPreviewStudio(
   BuildContext context, {
   required PrintDocument document,
   PrintLayoutPreset? initialPreset,
+  List<PrintLayoutPreset> availablePresets = const <PrintLayoutPreset>[],
+  FutureOr<PrintLayoutPreset?> Function(PrintLayoutPreset selected)?
+  onPresetSelected,
+  FutureOr<void> Function(PrintLayoutPreset preset)? onSavePreset,
+  PrintPresetStore? presetStore,
+  String? persistenceKey,
   ValueChanged<PrintLayoutPreset>? onPresetChanged,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onPrint,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onShare,
@@ -810,6 +1036,11 @@ Future<void> showPrintPreviewStudio(
       builder: (_) => PrintPreviewStudio(
         document: document,
         initialPreset: initialPreset,
+        availablePresets: availablePresets,
+        onPresetSelected: onPresetSelected,
+        onSavePreset: onSavePreset,
+        presetStore: presetStore,
+        persistenceKey: persistenceKey,
         onPresetChanged: onPresetChanged,
         onPrint: onPrint,
         onShare: onShare,
@@ -831,6 +1062,12 @@ Future<void> showBatchPrintPreviewStudio(
   required List<PrintDocument> documents,
   BatchPrintResult? batchResult,
   PrintLayoutPreset? initialPreset,
+  List<PrintLayoutPreset> availablePresets = const <PrintLayoutPreset>[],
+  FutureOr<PrintLayoutPreset?> Function(PrintLayoutPreset selected)?
+  onPresetSelected,
+  FutureOr<void> Function(PrintLayoutPreset preset)? onSavePreset,
+  PrintPresetStore? presetStore,
+  String? persistenceKey,
   ValueChanged<PrintLayoutPreset>? onPresetChanged,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onPrint,
   FutureOr<void> Function(Uint8List pdfBytes, PrintDocument document)? onShare,
@@ -850,6 +1087,11 @@ Future<void> showBatchPrintPreviewStudio(
         batchDocuments: documents,
         batchResult: batchResult,
         initialPreset: initialPreset,
+        availablePresets: availablePresets,
+        onPresetSelected: onPresetSelected,
+        onSavePreset: onSavePreset,
+        presetStore: presetStore,
+        persistenceKey: persistenceKey,
         onPresetChanged: onPresetChanged,
         onPrint: onPrint,
         onShare: onShare,
