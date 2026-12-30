@@ -29,6 +29,8 @@ class PdfDocumentEngine {
   const PdfDocumentEngine({
     this.emptyStateText = '无可打印内容',
     this.isolateRowThreshold = 120,
+    this.isolateBatchDocThreshold = 20,
+    this.allowFallbackWithoutFont = false,
   });
 
   final String emptyStateText;
@@ -37,6 +39,17 @@ class PdfDocumentEngine {
   /// 自动将 `pw.Document` 排版与 `save()` 切入后台 Isolate 执行，避免大表阻塞 UI 帧率。
   /// 传 `<= 0` 可显式禁用后台 Isolate。
   final int isolateRowThreshold;
+
+  /// 批量打印 [buildBatch] 触发后台 Isolate 卸荷的单据份数阈值（传 `<= 0` 可禁用）。
+  final int isolateBatchDocThreshold;
+
+  /// 当主字体加载失败（`regular == null`）时是否允许退化为 `package:pdf` 默认 Latin-1 Helvetica 字体。
+  /// 默认 `false`（抛出清晰诊断异常，防止静默退化导致中文全部乱码）；无资产纯 ASCII 测试场景可显式设为 `true`。
+  final bool allowFallbackWithoutFont;
+
+  /// 仅供测试断言 Logo 适配解码次数是否被批次缓存去重。
+  @visibleForTesting
+  static int debugLogoAdaptDecodeCount = 0;
 
   /// 将单份 [PrintDocument] 编译为真矢量 PDF 字节（以 `%PDF-` 开头）。
   Future<Uint8List> build(
@@ -47,8 +60,15 @@ class PdfDocumentEngine {
     final PdfImageLoader loader = imageLoader ?? PdfImageLoader();
     try {
       await _ensureFontsForTheme(document.theme);
+      _assertPrimaryFontReady(document.theme);
+
+      final Map<String, Uint8List?> adaptedLogoCache = <String, Uint8List?>{};
       final ({PrintDocument document, Map<String, Uint8List> images}) prepared =
-          await _prepareDocumentAssets(document, loader);
+          await _prepareDocumentAssets(
+            document,
+            loader,
+            adaptedLogoCache: adaptedLogoCache,
+          );
       final PrintDocument preparedDoc = prepared.document;
       final Map<String, Uint8List> resolvedImages = prepared.images;
 
@@ -58,7 +78,10 @@ class PdfDocumentEngine {
         );
         final Uint8List? regularBytes = PdfFontRegistry.cachedRegularBytes;
         final Uint8List? boldBytes = PdfFontRegistry.cachedBoldBytes;
+        final List<Uint8List> fallbackBytes =
+            PdfFontRegistry.cachedFallbackBytes;
         final String emptyText = emptyStateText;
+        final bool allowMissingFont = allowFallbackWithoutFont;
         try {
           return await runPdfBuildTask<Uint8List>(
             () => _buildDocumentInBackground(
@@ -66,7 +89,9 @@ class PdfDocumentEngine {
               resolvedImages: resolvedImages,
               regularFontBytes: regularBytes,
               boldFontBytes: boldBytes,
+              fallbackFontBytes: fallbackBytes,
               emptyStateText: emptyText,
+              allowFallbackWithoutFont: allowMissingFont,
             ),
           );
         } catch (_) {
@@ -79,11 +104,18 @@ class PdfDocumentEngine {
         await Future<void>.delayed(Duration.zero);
       }
 
+      final Map<String, pw.ImageProvider> imageProviderCache =
+          <String, pw.ImageProvider>{};
       final pw.Document pdf = pw.Document(
         title: preparedDoc.title,
         creator: 'pdf_export_print 1.4.0',
       );
-      _appendDocumentPages(pdf, preparedDoc, resolvedImages);
+      _appendDocumentPages(
+        pdf,
+        preparedDoc,
+        resolvedImages,
+        imageProviderCache: imageProviderCache,
+      );
       return await pdf.save();
     } finally {
       if (ownsLoader) {
@@ -92,17 +124,55 @@ class PdfDocumentEngine {
     }
   }
 
+  bool _canSendThemeToIsolate(PrintThemeData theme) {
+    if (theme.hasFullCustomFonts ||
+        theme.regularFont != null ||
+        theme.boldFont != null ||
+        theme.titleFont != null ||
+        theme.fontFallback.isNotEmpty) {
+      return false;
+    }
+    if (PdfFontRegistry.fontFallback.length !=
+        PdfFontRegistry.cachedFallbackBytes.length) {
+      return false;
+    }
+    // 确保注册表已持有可跨 Isolate 发送的原始字体字节
+    if (!allowFallbackWithoutFont &&
+        PdfFontRegistry.cachedRegularBytes == null &&
+        PdfFontRegistry.cachedBoldBytes == null) {
+      return false;
+    }
+    return true;
+  }
+
   bool _shouldUseIsolate(PrintDocument document) {
     if (!pdfIsolateSupported || isolateRowThreshold <= 0) {
       return false;
     }
-    if (document.theme.hasFullCustomFonts ||
-        document.theme.regularFont != null ||
-        document.theme.boldFont != null ||
-        document.theme.titleFont != null) {
+    if (!_canSendThemeToIsolate(document.theme)) {
       return false;
     }
     return _countDocumentTableRows(document) >= isolateRowThreshold;
+  }
+
+  bool _shouldUseIsolateForBatch(
+    List<({int index, PrintDocument doc, Map<String, Uint8List> images})>
+    candidates,
+  ) {
+    if (!pdfIsolateSupported) return false;
+    final bool byDocCount =
+        isolateBatchDocThreshold > 0 &&
+        candidates.length >= isolateBatchDocThreshold;
+    int totalRows = 0;
+    for (final entry in candidates) {
+      if (!_canSendThemeToIsolate(entry.doc.theme)) {
+        return false;
+      }
+      totalRows += _countDocumentTableRows(entry.doc);
+    }
+    final bool byRows =
+        isolateRowThreshold > 0 && totalRows >= isolateRowThreshold;
+    return byDocCount || byRows;
   }
 
   static int _countDocumentTableRows(PrintDocument document) {
@@ -122,7 +192,9 @@ class PdfDocumentEngine {
     required Map<String, Uint8List> resolvedImages,
     required Uint8List? regularFontBytes,
     required Uint8List? boldFontBytes,
+    required List<Uint8List> fallbackFontBytes,
     required String emptyStateText,
+    required bool allowFallbackWithoutFont,
   }) async {
     final pw.Font? regular = regularFontBytes != null && regularFontBytes.isNotEmpty
         ? pw.Font.ttf(ByteData.sublistView(regularFontBytes))
@@ -130,10 +202,18 @@ class PdfDocumentEngine {
     final pw.Font? bold = boldFontBytes != null && boldFontBytes.isNotEmpty
         ? pw.Font.ttf(ByteData.sublistView(boldFontBytes))
         : regular;
+    final List<pw.Font> fallbacks = <pw.Font>[
+      for (final Uint8List bytes in fallbackFontBytes)
+        if (bytes.isNotEmpty) pw.Font.ttf(ByteData.sublistView(bytes)),
+    ];
     final PdfDocumentEngine workerEngine = PdfDocumentEngine(
       emptyStateText: emptyStateText,
       isolateRowThreshold: 0,
+      isolateBatchDocThreshold: 0,
+      allowFallbackWithoutFont: allowFallbackWithoutFont,
     );
+    final Map<String, pw.ImageProvider> imageProviderCache =
+        <String, pw.ImageProvider>{};
     final pw.Document pdf = pw.Document(
       title: document.title,
       creator: 'pdf_export_print 1.4.0',
@@ -145,8 +225,56 @@ class PdfDocumentEngine {
       regularOverride: regular,
       boldOverride: bold,
       titleFontOverride: bold ?? regular,
+      fontFallbackOverride: fallbacks,
+      imageProviderCache: imageProviderCache,
     );
     return pdf.save();
+  }
+
+  static Future<Uint8List> _buildBatchInBackground({
+    required List<({PrintDocument doc, Map<String, Uint8List> images})> items,
+    required String batchTitle,
+    required Uint8List? regularFontBytes,
+    required Uint8List? boldFontBytes,
+    required List<Uint8List> fallbackFontBytes,
+    required String emptyStateText,
+    required bool allowFallbackWithoutFont,
+  }) async {
+    final pw.Font? regular = regularFontBytes != null && regularFontBytes.isNotEmpty
+        ? pw.Font.ttf(ByteData.sublistView(regularFontBytes))
+        : null;
+    final pw.Font? bold = boldFontBytes != null && boldFontBytes.isNotEmpty
+        ? pw.Font.ttf(ByteData.sublistView(boldFontBytes))
+        : regular;
+    final List<pw.Font> fallbacks = <pw.Font>[
+      for (final Uint8List bytes in fallbackFontBytes)
+        if (bytes.isNotEmpty) pw.Font.ttf(ByteData.sublistView(bytes)),
+    ];
+    final PdfDocumentEngine workerEngine = PdfDocumentEngine(
+      emptyStateText: emptyStateText,
+      isolateRowThreshold: 0,
+      isolateBatchDocThreshold: 0,
+      allowFallbackWithoutFont: allowFallbackWithoutFont,
+    );
+    final Map<String, pw.ImageProvider> batchImageProviders =
+        <String, pw.ImageProvider>{};
+    final pw.Document merged = pw.Document(
+      title: batchTitle,
+      creator: 'pdf_export_print 1.4.0',
+    );
+    for (final entry in items) {
+      workerEngine._appendDocumentPages(
+        merged,
+        entry.doc,
+        entry.images,
+        regularOverride: regular,
+        boldOverride: bold,
+        titleFontOverride: bold ?? regular,
+        fontFallbackOverride: fallbacks,
+        imageProviderCache: batchImageProviders,
+      );
+    }
+    return merged.save();
   }
 
   /// 批量构建多份单据并合并为多页 PDF（严格免疫 IO-05：正常批次乐观单趟直出、异常自动精准降级逐单隔离，明确返回 `complete`/`partial`/`failed`）。
@@ -173,6 +301,11 @@ class PdfDocumentEngine {
     >
     candidates =
         <({int index, PrintDocument doc, Map<String, Uint8List> images})>[];
+    // 批次作用域内共享 Logo 纸面适配结果与 pw.ImageProvider（避免 100 份同 Logo 重复编解码和 XObject 膨胀）
+    final Map<String, Uint8List?> batchAdaptedLogoCache =
+        <String, Uint8List?>{};
+    final Map<String, pw.ImageProvider> batchImageProviders =
+        <String, pw.ImageProvider>{};
 
     try {
       // 1. 逐单做结构化校验并预取图片与 Logo 纸面适配
@@ -183,8 +316,13 @@ class PdfDocumentEngine {
             throw StateError('文档 "${doc.title}" (${doc.id}) 不包含任何可见打印区块');
           }
           await _ensureFontsForTheme(doc.theme);
+          _assertPrimaryFontReady(doc.theme);
           final ({PrintDocument document, Map<String, Uint8List> images})
-          prepared = await _prepareDocumentAssets(doc, loader);
+          prepared = await _prepareDocumentAssets(
+            doc,
+            loader,
+            adaptedLogoCache: batchAdaptedLogoCache,
+          );
           candidates.add((
             index: i,
             doc: prepared.document,
@@ -213,16 +351,62 @@ class PdfDocumentEngine {
         );
       }
 
-      // 2. 乐观快路径：一次性写入 merged 并执行单次 save()，避免正常批次双倍渲染
+      // 2. 乐观快路径：大批量自动切入后台 Isolate，否则在主线程单趟直出并复用批次 ImageProvider 缓存
       try {
-        final pw.Document merged = pw.Document(
-          title: batchTitle,
-          creator: 'pdf_export_print 1.4.0',
-        );
-        for (final entry in candidates) {
-          _appendDocumentPages(merged, entry.doc, entry.images);
+        Uint8List? pdfBytes;
+        if (_shouldUseIsolateForBatch(candidates)) {
+          final List<({PrintDocument doc, Map<String, Uint8List> images})>
+          sendableItems = candidates
+              .map(
+                (entry) => (
+                  doc: entry.doc.copyWith(metadata: const <String, Object?>{}),
+                  images: entry.images,
+                ),
+              )
+              .toList(growable: false);
+          final Uint8List? regularBytes = PdfFontRegistry.cachedRegularBytes;
+          final Uint8List? boldBytes = PdfFontRegistry.cachedBoldBytes;
+          final List<Uint8List> fallbackBytes =
+              PdfFontRegistry.cachedFallbackBytes;
+          final String emptyText = emptyStateText;
+          final bool allowMissingFont = allowFallbackWithoutFont;
+          try {
+            pdfBytes = await runPdfBuildTask<Uint8List>(
+              () => _buildBatchInBackground(
+                items: sendableItems,
+                batchTitle: batchTitle,
+                regularFontBytes: regularBytes,
+                boldFontBytes: boldBytes,
+                fallbackFontBytes: fallbackBytes,
+                emptyStateText: emptyText,
+                allowFallbackWithoutFont: allowMissingFont,
+              ),
+            );
+          } catch (_) {
+            // Isolate 不可发送对象等异常时回退主线程快路径（再由外层捕获触发 IO-05 逐单隔离）
+            pdfBytes = null;
+          }
         }
-        final Uint8List pdfBytes = await merged.save();
+
+        if (pdfBytes == null) {
+          if (!pdfIsolateSupported) {
+            await Future<void>.delayed(Duration.zero);
+          }
+          final pw.Document merged = pw.Document(
+            title: batchTitle,
+            creator: 'pdf_export_print 1.4.0',
+          );
+          for (final entry in candidates) {
+            _appendDocumentPages(
+              merged,
+              entry.doc,
+              entry.images,
+              imageProviderCache: batchImageProviders,
+            );
+          }
+          pdfBytes = await merged.save();
+        }
+
         final List<String> succeededIds = candidates
             .map((e) => e.doc.id)
             .toList(growable: false);
@@ -248,7 +432,12 @@ class PdfDocumentEngine {
         for (final entry in candidates) {
           try {
             final pw.Document probe = pw.Document(title: entry.doc.title);
-            _appendDocumentPages(probe, entry.doc, entry.images);
+            _appendDocumentPages(
+              probe,
+              entry.doc,
+              entry.images,
+              imageProviderCache: batchImageProviders,
+            );
             await probe.save();
             healthyDocs.add(entry);
             succeededIds.add(entry.doc.id);
@@ -285,7 +474,12 @@ class PdfDocumentEngine {
           creator: 'pdf_export_print 1.4.0',
         );
         for (final entry in healthyDocs) {
-          _appendDocumentPages(mergedHealthy, entry.doc, entry.images);
+          _appendDocumentPages(
+            mergedHealthy,
+            entry.doc,
+            entry.images,
+            imageProviderCache: batchImageProviders,
+          );
         }
         final Uint8List pdfBytes = await mergedHealthy.save();
 
@@ -312,25 +506,56 @@ class PdfDocumentEngine {
     );
   }
 
+  void _assertPrimaryFontReady(
+    PrintThemeData theme, {
+    pw.Font? regularOverride,
+  }) {
+    if (allowFallbackWithoutFont) return;
+    final pw.Font? regular =
+        regularOverride ?? theme.regularFont ?? PdfFontRegistry.regularFont;
+    if (regular == null) {
+      final Object? cause = PdfFontRegistry.lastLoadError;
+      throw StateError(
+        'PDF 主中文字体加载失败（regularFont == null），已拒绝静默退化为不支持 Unicode 的 Latin-1 Helvetica 字体。'
+        '请确认：1) Flutter Binding 已初始化（单元测试需调用 TestWidgetsFlutterBinding.ensureInitialized()）；'
+        '2) 随包离线字体资产 assets/fonts/AlibabaPuHuiTi-3-55-Regular.ttf 已完整打包；'
+        '3) 或通过 PdfFontRegistry.registerFont / PrintThemeData(regularFont: ...) 提供自定义字体。'
+        '${cause != null ? ' 底层诊断: $cause' : ''}',
+      );
+    }
+  }
+
+  Future<Uint8List?> _adaptLogoCached(
+    Uint8List rawBytes, {
+    Map<String, Uint8List?>? cache,
+  }) async {
+    if (cache == null) {
+      return adaptWhiteTransparentLogoForPaper(rawBytes);
+    }
+    final String key = PdfImageLoader.computeBytesFingerprint(rawBytes);
+    if (cache.containsKey(key)) {
+      return cache[key];
+    }
+    final Uint8List? adapted = await adaptWhiteTransparentLogoForPaper(
+      rawBytes,
+    );
+    cache[key] = adapted;
+    return adapted;
+  }
+
   Future<({PrintDocument document, Map<String, Uint8List> images})>
   _prepareDocumentAssets(
     PrintDocument document,
-    PdfImageLoader loader,
-  ) async {
+    PdfImageLoader loader, {
+    Map<String, Uint8List?>? adaptedLogoCache,
+  }) async {
     final Set<String> urls = <String>{};
     for (final PrintBlock block in document.visibleBlocks) {
       PrintRenderContext.collectImageUrls(block, urls);
     }
-    if (urls.isNotEmpty) {
-      await loader.prefetch(urls);
-    }
-    final Map<String, Uint8List> map = <String, Uint8List>{};
-    for (final String url in urls) {
-      final Uint8List? bytes = loader.getCached(url);
-      if (bytes != null && bytes.isNotEmpty) {
-        map[url] = bytes;
-      }
-    }
+    final Map<String, Uint8List> map = urls.isEmpty
+        ? <String, Uint8List>{}
+        : Map<String, Uint8List>.of(await loader.prefetch(urls));
 
     // 对抬头透明白底 PNG Logo（URL 与内存字节两种来源）自动适配深墨色，全端一致不隐身
     bool blocksUpdated = false;
@@ -342,8 +567,9 @@ class PdfDocumentEngine {
       }
       final PrintImageSource logo = block.logo!;
       if (logo.bytes != null && logo.bytes!.isNotEmpty) {
-        final Uint8List? adapted = await adaptWhiteTransparentLogoForPaper(
+        final Uint8List? adapted = await _adaptLogoCached(
           logo.bytes!,
+          cache: adaptedLogoCache,
         );
         if (adapted != null && adapted.isNotEmpty) {
           updatedBlocks[i] = block.copyWith(
@@ -363,8 +589,9 @@ class PdfDocumentEngine {
 
       final String? logoUrl = logo.url?.trim();
       if (logoUrl != null && logoUrl.isNotEmpty && map.containsKey(logoUrl)) {
-        final Uint8List? adapted = await adaptWhiteTransparentLogoForPaper(
+        final Uint8List? adapted = await _adaptLogoCached(
           map[logoUrl]!,
+          cache: adaptedLogoCache,
         );
         if (adapted != null && adapted.isNotEmpty) {
           map[logoUrl] = adapted;
@@ -387,7 +614,7 @@ class PdfDocumentEngine {
   static Future<Uint8List?> adaptWhiteTransparentLogoForPaper(
     Uint8List bytes,
   ) async {
-    // 1. 检查 PNG 魔数（89 50 4E 47）与 IHDR 尺寸防炸弹检查（<= 2048×2048）
+    // 1. 检查 PNG 魔数（89 50 4E 47）与 IHDR 尺寸防炸弹检查（防御 64 位乘法溢出及超大尺寸）
     if (bytes.length < 24 ||
         bytes[0] != 0x89 ||
         bytes[1] != 0x50 ||
@@ -404,20 +631,27 @@ class PdfDocumentEngine {
     final int ihdrHeight = ihdr.getUint32(4, Endian.big);
     if (ihdrWidth <= 0 ||
         ihdrHeight <= 0 ||
-        ihdrWidth * ihdrHeight > 2048 * 2048) {
+        ihdrWidth > 4096 ||
+        ihdrHeight > 4096 ||
+        ihdrWidth > (2048 * 2048) ~/ ihdrHeight) {
       return null;
     }
 
     try {
+      debugLogoAdaptDecodeCount++;
       // 2. 纯 Dart 解码 RGBA 像素（4 字节/像素）
       final PdfRasterBase raster = PdfRasterBase.fromPng(bytes);
       final int width = raster.width;
       final int height = raster.height;
-      final int totalPixels = width * height;
       if (width <= 0 ||
           height <= 0 ||
-          totalPixels > 2048 * 2048 ||
-          raster.pixels.length < totalPixels * 4) {
+          width > 4096 ||
+          height > 4096 ||
+          width > (2048 * 2048) ~/ height) {
+        return null;
+      }
+      final int totalPixels = width * height;
+      if (raster.pixels.length < totalPixels * 4) {
         return null;
       }
 
@@ -472,14 +706,24 @@ class PdfDocumentEngine {
     pw.Font? regularOverride,
     pw.Font? boldOverride,
     pw.Font? titleFontOverride,
+    List<pw.Font>? fontFallbackOverride,
+    Map<String, pw.ImageProvider>? imageProviderCache,
   }) {
     final PrintThemeData theme = document.theme;
+    _assertPrimaryFontReady(theme, regularOverride: regularOverride);
+
     final pw.Font? regular =
         regularOverride ?? theme.regularFont ?? PdfFontRegistry.regularFont;
     final pw.Font? bold =
         boldOverride ?? theme.boldFont ?? PdfFontRegistry.boldFont ?? regular;
     final pw.Font? titleFont =
         titleFontOverride ?? theme.titleFont ?? bold ?? regular;
+    final List<pw.Font> effectiveFallback = <pw.Font>[
+      if (fontFallbackOverride != null) ...fontFallbackOverride else ...<pw.Font>[
+        ...theme.fontFallback,
+        ...PdfFontRegistry.fontFallback,
+      ],
+    ];
 
     // 若顶层含 PrintRichHtmlBlock 且携带 pageSetupOverride，则尊重模板页面参数
     PrintPageSetup effectiveSetup = document.pageSetup;
@@ -496,7 +740,9 @@ class PdfDocumentEngine {
       regularFont: regular,
       boldFont: bold,
       titleFont: titleFont,
+      fontFallback: effectiveFallback,
       resolvedImages: resolvedImages,
+      imageProviderCache: imageProviderCache,
     );
 
     final Map<String, String> chromeVars = <String, String>{
@@ -511,6 +757,7 @@ class PdfDocumentEngine {
             bold: bold ?? regular,
             italic: regular,
             boldItalic: bold ?? regular,
+            fontFallback: effectiveFallback,
           )
         : null;
 

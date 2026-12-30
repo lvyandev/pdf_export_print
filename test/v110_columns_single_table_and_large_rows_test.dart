@@ -6,6 +6,8 @@ import 'package:pdf_export_print/pdf_export_print.dart';
 import 'package:pdf_export_print/ui.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('v1.1.0 dynamic 1-3 col merge, single-header subtable & 500-row sampling', () {
     PrintDocument buildSampleDoc({int tableRows = 2, int tableCols = 16}) {
       return PrintDocument(

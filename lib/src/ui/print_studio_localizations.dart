@@ -148,6 +148,13 @@ class PrintStudioLocalizations {
   String get tableModeSplitBands =>
       _t('tableModeSplitBands', '超宽分带', 'Split Bands');
 
+  // 套打毫米偏移微调
+  String get printOffsetLabel =>
+      _t('printOffsetLabel', '套打偏移 (mm)', 'Print Offset (mm)');
+  String get offsetXLabel => _t('offsetXLabel', '水平 X', 'Offset X');
+  String get offsetYLabel => _t('offsetYLabel', '垂直 Y', 'Offset Y');
+  String get offsetReset => _t('offsetReset', '归零', 'Zero');
+
   String get previewAllRows => _t('previewAllRows', '预览全部', 'Preview All');
   String get previewSampledRows => _t('previewSampledRows', '抽样预览', 'Fast Preview');
   String get quickLandscape => _t('quickLandscape', '切横向', 'Landscape');

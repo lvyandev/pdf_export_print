@@ -343,13 +343,22 @@ void main() {
 
   group('PdfImageLoader limits, LRU, headers & SVG detection', () {
     test('enforces maxImageBytes, LRU maxTotalCacheBytes, headers & preprocessor', () async {
+      // 精确 60 字节的合法 SVG 图像载荷（满足魔数与解析校验）
+      final Uint8List valid60 = Uint8List.fromList(
+        utf8.encode('<svg xmlns="http://www.w3.org/2000/svg" width="1"><g/></svg>'),
+      );
+      expect(valid60.length, 60);
+
       final List<Map<String, String>> capturedHeaders = <Map<String, String>>[];
       final MockClient mockClient = MockClient((http.Request req) async {
         capturedHeaders.add(Map<String, String>.from(req.headers));
-        if (req.url.path == '/too-big.bin') {
-          return http.Response.bytes(Uint8List(200), 200);
+        if (req.url.path == '/too-big.svg') {
+          final Uint8List bigSvg = Uint8List.fromList(
+            utf8.encode('<svg xmlns="http://www.w3.org/2000/svg">${' ' * 160}</svg>'),
+          );
+          return http.Response.bytes(bigSvg, 200);
         }
-        return http.Response.bytes(Uint8List.fromList(List<int>.filled(60, 1)), 200);
+        return http.Response.bytes(valid60, 200);
       });
 
       final PdfImageLoader loader = PdfImageLoader(
@@ -361,20 +370,20 @@ void main() {
       );
 
       // 超出单图限制被拒绝
-      final Uint8List? rejected = await loader.load('https://cdn.test/too-big.bin');
+      final Uint8List? rejected = await loader.load('https://cdn.test/too-big.svg');
       expect(rejected, isNull);
       expect(capturedHeaders.first['Authorization'], 'Bearer test-token');
 
       // 写入两张 60B 图片触发 100B 总缓存 LRU 淘汰
-      final Uint8List? first = await loader.load('https://cdn.test/img1.bin');
+      final Uint8List? first = await loader.load('https://cdn.test/img1.svg');
       expect(first?.length, 60);
       expect(loader.cachedBytes, 60);
 
-      final Uint8List? second = await loader.load('https://cdn.test/img2.bin');
+      final Uint8List? second = await loader.load('https://cdn.test/img2.svg');
       expect(second?.length, 60);
       expect(loader.cachedBytes, 60);
-      expect(loader.getCached('https://cdn.test/img1.bin'), isNull);
-      expect(loader.getCached('https://cdn.test/img2.bin'), isNotNull);
+      expect(loader.getCached('https://cdn.test/img1.svg'), isNull);
+      expect(loader.getCached('https://cdn.test/img2.svg'), isNotNull);
 
       loader.dispose();
     });

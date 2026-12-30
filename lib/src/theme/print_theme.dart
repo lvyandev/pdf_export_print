@@ -53,6 +53,7 @@ class PrintThemeData {
     this.regularFont,
     this.boldFont,
     this.titleFont,
+    this.fontFallback = const <pw.Font>[],
   });
 
   /// 经典 ERP 灰阶表格主题。
@@ -60,6 +61,7 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font> fontFallback = const <pw.Font>[],
   }) {
     return PrintThemeData(
       preset: PrintThemePreset.erpGrid,
@@ -88,6 +90,7 @@ class PrintThemeData {
       regularFont: regularFont,
       boldFont: boldFont,
       titleFont: titleFont,
+      fontFallback: fontFallback,
     );
   }
 
@@ -96,6 +99,7 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font> fontFallback = const <pw.Font>[],
   }) {
     return PrintThemeData(
       preset: PrintThemePreset.cleanDetail,
@@ -125,6 +129,7 @@ class PrintThemeData {
       regularFont: regularFont,
       boldFont: boldFont,
       titleFont: titleFont,
+      fontFallback: fontFallback,
     );
   }
 
@@ -133,6 +138,7 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font> fontFallback = const <pw.Font>[],
   }) {
     return PrintThemeData(
       preset: PrintThemePreset.officialDoc,
@@ -161,6 +167,7 @@ class PrintThemeData {
       regularFont: regularFont,
       boldFont: boldFont,
       titleFont: titleFont,
+      fontFallback: fontFallback,
     );
   }
 
@@ -169,6 +176,7 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font> fontFallback = const <pw.Font>[],
   }) {
     return PrintThemeData(
       preset: PrintThemePreset.minimal,
@@ -198,6 +206,7 @@ class PrintThemeData {
       regularFont: regularFont,
       boldFont: boldFont,
       titleFont: titleFont,
+      fontFallback: fontFallback,
     );
   }
 
@@ -207,27 +216,32 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font> fontFallback = const <pw.Font>[],
   }) {
     return switch (preset) {
       PrintThemePreset.erpGrid => PrintThemeData.erpGrid(
         regularFont: regularFont,
         boldFont: boldFont,
         titleFont: titleFont,
+        fontFallback: fontFallback,
       ),
       PrintThemePreset.cleanDetail => PrintThemeData.cleanDetail(
         regularFont: regularFont,
         boldFont: boldFont,
         titleFont: titleFont,
+        fontFallback: fontFallback,
       ),
       PrintThemePreset.officialDoc => PrintThemeData.officialDoc(
         regularFont: regularFont,
         boldFont: boldFont,
         titleFont: titleFont,
+        fontFallback: fontFallback,
       ),
       PrintThemePreset.minimal => PrintThemeData.minimal(
         regularFont: regularFont,
         boldFont: boldFont,
         titleFont: titleFont,
+        fontFallback: fontFallback,
       ),
     };
   }
@@ -266,6 +280,9 @@ class PrintThemeData {
   final pw.Font? regularFont;
   final pw.Font? boldFont;
   final pw.Font? titleFont;
+
+  /// 可选回退字体列表（透传至 `pw.ThemeData.withFont(..., fontFallback: ...)`）。
+  final List<pw.Font> fontFallback;
 
   /// 是否已由外部完整提供常规/粗体/标题字体（为 `true` 时引擎跳过内置字体资产加载）。
   bool get hasFullCustomFonts =>
@@ -308,6 +325,7 @@ class PrintThemeData {
     pw.Font? regularFont,
     pw.Font? boldFont,
     pw.Font? titleFont,
+    List<pw.Font>? fontFallback,
   }) {
     return PrintThemeData(
       preset: preset ?? this.preset,
@@ -350,6 +368,7 @@ class PrintThemeData {
       regularFont: regularFont ?? this.regularFont,
       boldFont: boldFont ?? this.boldFont,
       titleFont: titleFont ?? this.titleFont,
+      fontFallback: fontFallback ?? this.fontFallback,
     );
   }
 

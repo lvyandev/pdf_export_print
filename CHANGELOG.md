@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.5.0] - 2026-12-30
+
+### 🔒 安全红线、防炸弹 DoS 与全链路鲁棒性加固
+- **HTML 注入/SSRF 与跨域鉴权头泄露阻断**：`{systemPrinter}`/`{systemPrintTime}` 迁至 DOM 文本求值阶段单趟解析转义；图片 URL 清洗控制字符并用 `Uri.resolve` 规范相对路径；`PdfImageLoader` 新增 `allowedHeaderOrigins`、`headerProvider(Uri)` 与纯 Dart 私网/回环守卫 `allowPrivateNetworkHosts`，关闭自动重定向改为手动 5 跳跟踪并在跨域跳转严格剥离 `Authorization`/`Cookie` 等敏感头，日志脱敏查询串与凭据。
+- **无界递归 DoS、单坏图降级与 PNG 64 位乘法溢出修复**：HTML 编译器/网格渲染/块渲染全链路补齐 `maxNestingDepth = 32` 上限，将子表/嵌套表探测改为显式迭代栈并消除 `SpanGridRenderer` 深层嵌套 $2^D$ 布局退化；`PdfImageLoader` 预检 `Content-Type` 与图像魔数并在 `buildImageWidget` 捕获解码异常安全降级为占位组件；`adaptWhiteTransparentLogoForPaper` 修复 IHDR `ihdrWidth * ihdrHeight` 64 位溢出漏洞。
+- **批量性能、UI 稳定性与模块化架构**：`buildBatch` 复用批次级 Logo 适配与 `pw.ImageProvider` 缓存避免重复编解码与重复 XObject 膨胀并支持阈值 Isolate 构建；`prefetch` 直返预取字节防 LRU 淘汰丢图、负缓存增设 30s TTL 与 500 上限；`PdfFontRegistry`/`PrintThemeData` 新增 `fontFallback` 与缺失主字体诊断保护；修复 `LayoutConfigPanel` 清空标题/公司名被回填、`PrintPreviewStudio` 抽屉关闭后 `sheetSetState` 崩溃及销毁前丢失防抖保存；平衡括号扫描替换 `([^)]*)` 正则；面板补齐 `offsetXMm`/`offsetYMm` 套打偏移步进控件；将 `layout_config_panel.dart` 与 `html_template_compiler.dart` 拆为模块化 `part` 文件并新增 `tool/check_architecture_boundary.dart`。
+
 ## [1.4.0] - 2026-12-30
 
 ### 🚀 批量合并打印/导出闭环 + 全端纯 Dart Logo 纸面适配 + HTML 编译器加固与套打偏移校准

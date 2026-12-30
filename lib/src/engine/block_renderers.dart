@@ -35,12 +35,19 @@ class _KeepTogether extends pw.SingleChildWidget {
 class PrintBlockRenderers {
   const PrintBlockRenderers._();
 
+  /// 区块嵌套渲染最大深度上限（防深层嵌套引发 StackOverflowError）。
+  static const int maxNestingDepth = 32;
+
   /// 将一组 [PrintBlock] 渲染为 `package:pdf` 组件列表（供 `pw.MultiPage` 或嵌套单元格使用）。
   static List<pw.Widget> renderBlocks(
     List<PrintBlock> blocks,
     PrintRenderContext ctx, {
     bool allowPageSplit = true,
+    int depth = 0,
   }) {
+    if (depth >= maxNestingDepth || blocks.isEmpty) {
+      return const <pw.Widget>[];
+    }
     final int? sharedTwoColLabelCols = _resolveSharedTwoColLabelCols(
       blocks,
       ctx,
@@ -59,6 +66,7 @@ class PrintBlockRenderers {
         ctx,
         allowPageSplit: allowPageSplit,
         sharedTwoColLabelCols: sharedTwoColLabelCols,
+        depth: depth,
       );
       if (rendered.isEmpty) continue;
 
@@ -117,6 +125,7 @@ class PrintBlockRenderers {
     PrintRenderContext ctx, {
     required bool allowPageSplit,
     int? sharedTwoColLabelCols,
+    int depth = 0,
   }) {
     switch (block) {
       case PrintHeaderBlock():
@@ -129,23 +138,40 @@ class PrintBlockRenderers {
           ctx,
           allowPageSplit: allowPageSplit,
           sharedTwoColLabelCols: sharedTwoColLabelCols,
+          depth: depth,
         );
       case PrintTableBlock():
-        return _renderTable(block, ctx, allowPageSplit: allowPageSplit);
+        return _renderTable(
+          block,
+          ctx,
+          allowPageSplit: allowPageSplit,
+          depth: depth,
+        );
       case PrintApprovalBlock():
-        return _renderApproval(block, ctx, allowPageSplit: allowPageSplit);
+        return _renderApproval(
+          block,
+          ctx,
+          allowPageSplit: allowPageSplit,
+          depth: depth,
+        );
       case PrintGalleryBlock():
-        return _renderGallery(block, ctx);
+        return _renderGallery(block, ctx, depth: depth);
       case PrintFooterBlock():
-        return <pw.Widget>[_renderFooter(block, ctx)];
+        return <pw.Widget>[_renderFooter(block, ctx, depth: depth)];
       case PrintSpanGridBlock():
         return <pw.Widget>[
           SpanGridRenderer.render(
             block: block,
             renderContext: ctx,
             nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-                renderBlocks(nested, ctx, allowPageSplit: split),
+                renderBlocks(
+                  nested,
+                  ctx,
+                  allowPageSplit: split,
+                  depth: depth + 1,
+                ),
             allowPageSplit: allowPageSplit,
+            depth: depth,
           ),
         ];
       case PrintRichHtmlBlock():
@@ -153,6 +179,7 @@ class PrintBlockRenderers {
           block.blocks,
           ctx,
           allowPageSplit: allowPageSplit,
+          depth: depth + 1,
         );
       case PrintParagraphBlock():
         return <pw.Widget>[_renderParagraph(block, ctx)];
@@ -222,6 +249,12 @@ class PrintBlockRenderers {
               block.logo!.url ?? block.logo!.name ?? '',
               logoBytes,
               fit: pw.BoxFit.contain,
+              altText: block.logo!.altText,
+              placeholderStyle: ctx.textStyle(
+                fontSize: ctx.theme.footerFontSize,
+                color: ctx.theme.mutedTextColor,
+              ),
+              imageProviderCache: ctx.imageProviderCache,
             ),
           )
         else if (hasBarcode)
@@ -348,6 +381,7 @@ class PrintBlockRenderers {
     PrintRenderContext ctx, {
     required bool allowPageSplit,
     int? sharedTwoColLabelCols,
+    int depth = 0,
   }) {
     final List<PrintGridItem> visibleItems =
         block.items.where((PrintGridItem e) => e.effectiveVisible).toList();
@@ -558,12 +592,13 @@ class PrintBlockRenderers {
       block: spanBlock,
       renderContext: ctx,
       nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-          renderBlocks(nested, ctx, allowPageSplit: split),
+          renderBlocks(nested, ctx, allowPageSplit: split, depth: depth + 1),
       allowPageSplit: !keepGridTogether,
       defaultFontSize: ctx.theme.baseFontSize,
       drawVerticalLines: ctx.theme.gridVerticalLines,
       drawHorizontalLines: ctx.theme.gridHorizontalLines,
       drawOuterBorder: ctx.theme.gridOuterBorder,
+      depth: depth,
     );
 
     final bool hasTitle =
@@ -605,6 +640,7 @@ class PrintBlockRenderers {
     PrintTableBlock block,
     PrintRenderContext ctx, {
     required bool allowPageSplit,
+    int depth = 0,
   }) {
     final List<PrintTableColumn> visibleCols =
         block.columns.where((PrintTableColumn c) => c.effectiveVisible).toList();
@@ -670,6 +706,7 @@ class PrintBlockRenderers {
           contentWidth: contentWidth,
           ctx: ctx,
           allowPageSplit: allowPageSplit,
+          depth: depth,
         ),
       );
     }
@@ -721,6 +758,7 @@ class PrintBlockRenderers {
     required double contentWidth,
     required PrintRenderContext ctx,
     required bool allowPageSplit,
+    int depth = 0,
   }) {
     final int totalColCount = visibleCols.length + (block.showIndexColumn ? 1 : 0);
     final double avgColPt = contentWidth / math.max(1, totalColCount);
@@ -1072,9 +1110,10 @@ class PrintBlockRenderers {
       block: spanBlock,
       renderContext: ctx,
       nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-          renderBlocks(nested, ctx, allowPageSplit: split),
+          renderBlocks(nested, ctx, allowPageSplit: split, depth: depth + 1),
       allowPageSplit: !keepBandTogether,
       defaultFontSize: effectiveTableFont,
+      depth: depth,
     );
 
     if (keepBandTogether) {
@@ -1355,6 +1394,7 @@ class PrintBlockRenderers {
     PrintApprovalBlock block,
     PrintRenderContext ctx, {
     required bool allowPageSplit,
+    int depth = 0,
   }) {
     final List<PrintApprovalColumn> visibleCols =
         block.columns.where((PrintApprovalColumn c) => c.visible).toList();
@@ -1422,13 +1462,15 @@ class PrintBlockRenderers {
       ),
       ctx,
       allowPageSplit: allowPageSplit,
+      depth: depth,
     );
   }
 
   static List<pw.Widget> _renderGallery(
     PrintGalleryBlock block,
-    PrintRenderContext ctx,
-  ) {
+    PrintRenderContext ctx, {
+    int depth = 0,
+  }) {
     if (block.attachments.isEmpty) return const <pw.Widget>[];
 
     final List<PrintAttachmentItem> images =
@@ -1492,8 +1534,9 @@ class PrintBlockRenderers {
           ),
           renderContext: ctx,
           nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-              renderBlocks(nested, ctx, allowPageSplit: split),
+              renderBlocks(nested, ctx, allowPageSplit: split, depth: depth + 1),
           allowPageSplit: true,
+          depth: depth,
         ),
       );
     }
@@ -1527,8 +1570,9 @@ class PrintBlockRenderers {
 
   static pw.Widget _renderFooter(
     PrintFooterBlock block,
-    PrintRenderContext ctx,
-  ) {
+    PrintRenderContext ctx, {
+    int depth = 0,
+  }) {
     final List<PrintFooterItem> visibleItems =
         block.items.where((PrintFooterItem e) => e.visible).toList();
     if (visibleItems.isEmpty &&
@@ -1595,9 +1639,10 @@ class PrintBlockRenderers {
             ),
             renderContext: ctx,
             nestedBlocksBuilder: (List<PrintBlock> nested, bool split) =>
-                renderBlocks(nested, ctx, allowPageSplit: split),
+                renderBlocks(nested, ctx, allowPageSplit: split, depth: depth + 1),
             allowPageSplit: false,
             defaultFontSize: ctx.theme.footerFontSize,
+            depth: depth,
           ),
         if (block.declarationText != null &&
             block.declarationText!.trim().isNotEmpty)

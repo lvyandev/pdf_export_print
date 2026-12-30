@@ -6,6 +6,8 @@ import 'package:pdf_export_print/pdf_export_print.dart';
 import 'package:pdf_export_print/pdf_widgets.dart' as pw;
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('v1.0.1 real-world layout & watermark fixes', () {
     test('DefaultLayoutBuilder emits single titled grid block per section without duplicate section block', () {
       final PrintFormSnapshot snapshot = PrintFormSnapshot(

@@ -55,6 +55,9 @@ class SpanGridBand {
 class SpanGridRenderer {
   const SpanGridRenderer._();
 
+  /// 嵌套网格最大安全递归深度（防 StackOverflowError DoS）。
+  static const int maxNestingDepth = 32;
+
   /// 将行列表解析为精确二维坐标并切分为可跨页的原子垂直带 [SpanGridBand]。
   static ({int columnCount, List<SpanGridBand> bands}) layoutBands(
     List<PrintSpanGridRow> rows, {
@@ -195,7 +198,11 @@ class SpanGridRenderer {
     bool drawVerticalLines = true,
     bool drawHorizontalLines = true,
     bool drawOuterBorder = true,
+    int depth = 0,
   }) {
+    if (depth >= maxNestingDepth) {
+      return pw.SizedBox();
+    }
     final ({int columnCount, List<SpanGridBand> bands}) plan = layoutBands(
       block.rows,
       declaredColumns:
@@ -240,7 +247,9 @@ class SpanGridRenderer {
                 : renderContext.theme.cellPaddingVertical);
 
         pw.Widget content;
-        if (cell.nestedBlocks != null && cell.nestedBlocks!.isNotEmpty) {
+        if (cell.nestedBlocks != null &&
+            cell.nestedBlocks!.isNotEmpty &&
+            depth + 1 < maxNestingDepth) {
           final List<pw.Widget> nestedWidgets = nestedBlocksBuilder(
             cell.nestedBlocks!,
             false,
@@ -435,6 +444,7 @@ class _SpanGridBandWidget extends pw.Widget {
 
   List<_ComputedCellRect> _rects = const <_ComputedCellRect>[];
   double _totalHeight = 0;
+  double? _cachedLayoutWidth;
 
   @override
   void layout(
@@ -445,6 +455,14 @@ class _SpanGridBandWidget extends pw.Widget {
     final double totalWidth = constraints.maxWidth.isFinite
         ? constraints.maxWidth
         : 500.0;
+    // 嵌套表格在同一宽度下会被外层两趟测量（自然高度测量 + 紧约束定高），
+    // 按宽度短路缓存可彻底消除深层嵌套表格 2^D 指数级 layout 爆炸。
+    if (_cachedLayoutWidth != null &&
+        (_cachedLayoutWidth! - totalWidth).abs() < 0.01) {
+      box = PdfRect(0, 0, totalWidth, _totalHeight);
+      return;
+    }
+    _cachedLayoutWidth = totalWidth;
     final double weightSum = columnWeights.fold<double>(
       0.0,
       (double a, double b) => a + b,

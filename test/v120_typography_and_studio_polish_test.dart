@@ -6,6 +6,8 @@ import 'package:pdf_export_print/pdf_export_print.dart';
 import 'package:pdf_export_print/ui.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('v1.2.0 typography, alignment, chrome & preset polish', () {
     test('smartWrapHeader prevents dangling parentheses and single-char orphans', () {
       expect(

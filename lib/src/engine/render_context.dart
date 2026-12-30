@@ -10,8 +10,11 @@ import '../ir/print_page_setup.dart';
 import '../theme/print_theme.dart';
 import 'pdf_image_loader.dart';
 
-/// 内部矢量渲染上下文（承载已预取的图片字节、已解析字体与主题尺寸）。
+/// 内部矢量渲染上下文（承载已预取的图片字节、已解析字体、字体回退链与批次图片 Provider 缓存）。
 class PrintRenderContext {
+  /// 区块树最大安全嵌套深度，超过后停止递归以防 StackOverflowError。
+  static const int maxNestingDepth = 32;
+
   const PrintRenderContext({
     required this.theme,
     required this.pageSetup,
@@ -19,6 +22,8 @@ class PrintRenderContext {
     required this.boldFont,
     required this.titleFont,
     required this.resolvedImages,
+    this.fontFallback = const <pw.Font>[],
+    this.imageProviderCache,
   });
 
   final PrintThemeData theme;
@@ -26,7 +31,11 @@ class PrintRenderContext {
   final pw.Font? regularFont;
   final pw.Font? boldFont;
   final pw.Font? titleFont;
+  final List<pw.Font> fontFallback;
   final Map<String, Uint8List> resolvedImages;
+
+  /// 文档批次作用域内共享的 [pw.ImageProvider] 去重缓存（消除同 Logo 重复编解码与 XObject 膨胀）。
+  final Map<String, pw.ImageProvider>? imageProviderCache;
 
   double get fontMultiplier => pageSetup.effectiveFontMultiplier;
 
@@ -54,6 +63,7 @@ class PrintRenderContext {
     return pw.TextStyle(
       font: bold ? (boldFont ?? regularFont) : regularFont,
       fontBold: boldFont ?? regularFont,
+      fontFallback: fontFallback,
       fontSize: scaledFont(fontSize ?? theme.baseFontSize),
       fontWeight: bold ? pw.FontWeight.bold : pw.FontWeight.normal,
       fontStyle: italic ? pw.FontStyle.italic : pw.FontStyle.normal,
@@ -72,6 +82,7 @@ class PrintRenderContext {
     return pw.TextStyle(
       font: titleFont ?? boldFont ?? regularFont,
       fontBold: titleFont ?? boldFont ?? regularFont,
+      fontFallback: fontFallback,
       fontSize: scaledFont(fontSize ?? theme.titleFontSize),
       fontWeight: pw.FontWeight.bold,
       color: color ?? theme.titleColor,
@@ -187,6 +198,12 @@ class PrintRenderContext {
                   fit: pw.BoxFit.contain,
                   width: targetW,
                   height: targetH,
+                  altText: source.altText ?? cell.placeholderText,
+                  placeholderStyle: textStyle(
+                    fontSize: fontSize,
+                    color: theme.mutedTextColor,
+                  ),
+                  imageProviderCache: imageProviderCache,
                 ),
               ),
             );
@@ -233,6 +250,12 @@ class PrintRenderContext {
               fit: pw.BoxFit.contain,
               width: cell.maxWidth,
               height: targetH,
+              altText: img.altText ?? cell.signerName,
+              placeholderStyle: textStyle(
+                fontSize: fontSize,
+                color: defaultColor ?? theme.mutedTextColor,
+              ),
+              imageProviderCache: imageProviderCache,
             ),
           );
         }
@@ -293,9 +316,13 @@ class PrintRenderContext {
     );
   }
 
-  /// 收集一个区块树中所有需要网络/资源预取的 URL。
-  static void collectImageUrls(PrintBlock block, Set<String> out) {
-    if (!block.visible) return;
+  /// 收集一个区块树中所有需要网络/资源预取的 URL（带深度上限守卫防栈溢出）。
+  static void collectImageUrls(
+    PrintBlock block,
+    Set<String> out, {
+    int depth = 0,
+  }) {
+    if (!block.visible || depth >= maxNestingDepth) return;
     void addSource(PrintImageSource? src) {
       if (src == null) return;
       if (src.bytes != null && src.bytes!.isNotEmpty) return;
@@ -350,14 +377,14 @@ class PrintRenderContext {
             addCell(cell.value);
             if (cell.nestedBlocks != null) {
               for (final PrintBlock nested in cell.nestedBlocks!) {
-                collectImageUrls(nested, out);
+                collectImageUrls(nested, out, depth: depth + 1);
               }
             }
           }
         }
       case PrintRichHtmlBlock():
         for (final PrintBlock child in block.blocks) {
-          collectImageUrls(child, out);
+          collectImageUrls(child, out, depth: depth + 1);
         }
       case PrintSectionBlock():
       case PrintParagraphBlock():

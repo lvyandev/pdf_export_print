@@ -236,24 +236,26 @@ void main() {
         title: 'Healthy 1',
         markerText: 'OK_ONE',
       );
-      // Corrupted raster bytes trigger decode failure during pdf.save() fast path
+      // Invalid Code128 non-ASCII payload triggers render/save failure during pdf.save() fast path
       final PrintDocument brokenRender = PrintDocument(
-        id: 'broken-img',
-        title: 'Corrupt Image Doc',
+        id: 'broken-barcode',
+        title: 'Invalid Barcode Doc',
         theme: _offlineTheme(),
-        blocks: <PrintBlock>[
+        blocks: const <PrintBlock>[
           PrintGridBlock(
             id: 'g_bad',
             items: <PrintGridItem>[
               PrintGridItem(
-                key: 'img',
+                key: 'bc',
                 label: 'BAD',
-                value: PrintImageCell(<PrintImageSource>[
-                  PrintImageSource.bytes(
-                    Uint8List.fromList(<int>[0x01, 0x02, 0x03, 0x04, 0x05]),
-                    name: 'corrupt.png',
+                value: PrintBarcodeCell(
+                  PrintBarcodeSpec(
+                    type: PrintBarcodeType.code128,
+                    data: '非法中文CODE128',
+                    width: 120,
+                    height: 40,
                   ),
-                ]),
+                ),
                 span: 24,
               ),
             ],
@@ -282,7 +284,7 @@ void main() {
       expect(res.failures.length, 2);
       expect(
         res.failures.map((BatchPrintItemFailure f) => f.documentId).toList(),
-        <String>['broken-img', 'empty-doc'],
+        <String>['broken-barcode', 'empty-doc'],
       );
       expect(res.hasPdf, isTrue);
       expect(String.fromCharCodes(res.pdfBytes!.take(5)), '%PDF-');

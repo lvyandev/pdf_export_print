@@ -27,13 +27,19 @@ class PdfFontRegistry {
 
   static final Map<int, pw.Font> _fonts = <int, pw.Font>{};
   static final Map<int, Uint8List> _fontBytes = <int, Uint8List>{};
+  static final List<pw.Font> _fallbackFonts = <pw.Font>[];
+  static final List<Uint8List> _fallbackFontBytes = <Uint8List>[];
   static bool _initialized = false;
   static Future<void>? _initFuture;
   static PdfFontLoader? _customLoader;
+  static Object? _lastLoadError;
   static int _generation = 0;
 
   /// 是否已成功注册或加载至少一个中文字体。
   static bool get isInitialized => _initialized;
+
+  /// 最近一次加载内置/自定义字体失败时捕获的诊断错误对象（供错误提示使用）。
+  static Object? get lastLoadError => _lastLoadError;
 
   static int _normalizeWeight(int weight) => weight <= 550 ? 400 : 700;
 
@@ -41,7 +47,45 @@ class PdfFontRegistry {
   static void registerFont(int weight, pw.Font font) {
     _fonts[_normalizeWeight(weight)] = font;
     _initialized = true;
+    _lastLoadError = null;
   }
+
+  /// 注册单个回退字体（用于补齐生僻字、特殊符号、数学字符等）。
+  static void registerFallbackFont(pw.Font font) {
+    if (!_fallbackFonts.contains(font)) {
+      _fallbackFonts.add(font);
+    }
+  }
+
+  /// 批量注册回退字体列表（透传至 `pw.ThemeData.withFont(..., fontFallback: ...)`）。
+  static void registerFallbackFonts(Iterable<pw.Font> fonts) {
+    for (final pw.Font font in fonts) {
+      registerFallbackFont(font);
+    }
+  }
+
+  /// 通过原始 TTF/OTF 字节注册回退字体（支持随字节安全透传至后台 Isolate）。
+  static void registerFallbackFontBytes(Uint8List bytes) {
+    if (bytes.isEmpty) return;
+    final Uint8List copy = Uint8List.fromList(bytes);
+    final pw.Font font = pw.Font.ttf(ByteData.sublistView(copy));
+    _fallbackFonts.add(font);
+    _fallbackFontBytes.add(copy);
+  }
+
+  /// 清除已注册的回退字体。
+  static void clearFallbackFonts() {
+    _fallbackFonts.clear();
+    _fallbackFontBytes.clear();
+  }
+
+  /// 当前已注册的全局回退字体只读列表。
+  static List<pw.Font> get fontFallback =>
+      List<pw.Font>.unmodifiable(_fallbackFonts);
+
+  /// 已缓存的回退字体原始字节列表（供后台 Isolate 重建 `pw.Font`）。
+  static List<Uint8List> get cachedFallbackBytes =>
+      List<Uint8List>.unmodifiable(_fallbackFontBytes);
 
   /// 注册自定义本地字体加载器（传 `null` 恢复默认内置资产加载）。
   static void registerFontLoader(PdfFontLoader? loader) {
@@ -84,8 +128,11 @@ class PdfFontRegistry {
     _generation++;
     _fonts.clear();
     _fontBytes.clear();
+    _fallbackFonts.clear();
+    _fallbackFontBytes.clear();
     _initialized = false;
     _initFuture = null;
+    _lastLoadError = null;
   }
 
   /// 重置全部静态状态（仅供单元测试隔离）。
@@ -97,6 +144,7 @@ class PdfFontRegistry {
 
   static Future<void> _doLoad() async {
     final int generation = _generation;
+    Object? lastError;
     try {
       for (final MapEntry<int, String> entry in _assetRelativePaths.entries) {
         final int weight = entry.key;
@@ -119,6 +167,7 @@ class PdfFontRegistry {
           if (generation != _generation) {
             return;
           }
+          lastError = e;
           dev.log('本地离线字体加载失败: $relativePath - $e', level: 900);
         }
       }
@@ -128,6 +177,7 @@ class PdfFontRegistry {
       }
 
       _initialized = _fonts.isNotEmpty;
+      _lastLoadError = _initialized ? null : (lastError ?? _lastLoadError);
     } finally {
       if (generation == _generation) {
         _initFuture = null;
@@ -138,10 +188,11 @@ class PdfFontRegistry {
   static Future<ByteData?> _loadBundledFont(String relativePath) async {
     try {
       return await rootBundle.load('$_packagePrefix$relativePath');
-    } catch (_) {
+    } catch (firstError) {
       try {
         return await rootBundle.load(relativePath);
-      } catch (_) {
+      } catch (secondError) {
+        _lastLoadError = secondError;
         return null;
       }
     }

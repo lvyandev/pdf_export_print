@@ -143,6 +143,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   int _previewRevision = 0;
   Timer? _debounceTimer;
   Timer? _persistTimer;
+  PrintLayoutPreset? _pendingPersistPreset;
   bool _actionBusy = false;
   bool _previewAllRows = false;
   bool _userEdited = false;
@@ -274,7 +275,24 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   @override
   void dispose() {
     _debounceTimer?.cancel();
-    _persistTimer?.cancel();
+    final Timer? persistTimer = _persistTimer;
+    _persistTimer = null;
+    if (persistTimer?.isActive == true) {
+      persistTimer!.cancel();
+      if (_hasPersistence) {
+        final PrintLayoutPreset toSave = _pendingPersistPreset ?? _preset;
+        final FutureOr<void> res = widget.presetStore!.save(
+          widget.persistenceKey!,
+          toSave,
+        );
+        if (res is Future<void>) {
+          unawaited(res.catchError((Object _) {}));
+        }
+      }
+    } else {
+      persistTimer?.cancel();
+    }
+    _pendingPersistPreset = null;
     super.dispose();
   }
 
@@ -340,6 +358,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   void _handleReset() {
     _userEdited = true;
     _persistTimer?.cancel();
+    _pendingPersistPreset = null;
     if (_hasPersistence) {
       final FutureOr<void> rm = widget.presetStore!.remove(
         widget.persistenceKey!,
@@ -389,7 +408,9 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   void _schedulePersist(PrintLayoutPreset preset) {
     if (!_hasPersistence) return;
     _persistTimer?.cancel();
+    _pendingPersistPreset = preset;
     void doSave() {
+      _pendingPersistPreset = null;
       if (!mounted || !_hasPersistence) return;
       final FutureOr<void> res = widget.presetStore!.save(
         widget.persistenceKey!,
@@ -713,6 +734,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
   }
 
   void _openMobileConfigSheet(PrintStudioLocalizations l10n) {
+    bool sheetClosed = false;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -723,6 +745,12 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
       builder: (BuildContext sheetContext) {
         return StatefulBuilder(
           builder: (BuildContext ctx, StateSetter sheetSetState) {
+            void safeSheetSetState(VoidCallback fn) {
+              if (!sheetClosed && sheetContext.mounted && ctx.mounted) {
+                sheetSetState(fn);
+              }
+            }
+
             final ThemeData theme = Theme.of(ctx);
             return FractionallySizedBox(
               heightFactor: 0.85,
@@ -773,7 +801,7 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                         unawaited(
                           _handleTemplateSelected(
                             selected,
-                            sheetSetState: sheetSetState,
+                            sheetSetState: safeSheetSetState,
                           ),
                         );
                       },
@@ -782,18 +810,18 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
                           : () => unawaited(
                               _handleSavePreset(
                                 l10n,
-                                sheetSetState: sheetSetState,
+                                sheetSetState: safeSheetSetState,
                               ),
                             ),
                       isSaving: _savingPreset,
                       localizations: l10n,
                       onPresetChanged: (PrintLayoutPreset next) {
                         _handlePresetChanged(next);
-                        sheetSetState(() {});
+                        safeSheetSetState(() {});
                       },
                       onReset: () {
                         _handleReset();
-                        sheetSetState(() {});
+                        safeSheetSetState(() {});
                       },
                     ),
                   ),
@@ -803,7 +831,9 @@ class _PrintPreviewStudioState extends State<PrintPreviewStudio> {
           },
         );
       },
-    );
+    ).whenComplete(() {
+      sheetClosed = true;
+    });
   }
 
   @override
