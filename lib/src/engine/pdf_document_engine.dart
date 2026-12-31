@@ -108,7 +108,7 @@ class PdfDocumentEngine {
           <String, pw.ImageProvider>{};
       final pw.Document pdf = pw.Document(
         title: preparedDoc.title,
-        creator: 'pdf_export_print 1.4.0',
+        creator: 'pdf_export_print 1.5.1',
       );
       _appendDocumentPages(
         pdf,
@@ -216,7 +216,7 @@ class PdfDocumentEngine {
         <String, pw.ImageProvider>{};
     final pw.Document pdf = pw.Document(
       title: document.title,
-      creator: 'pdf_export_print 1.4.0',
+      creator: 'pdf_export_print 1.5.1',
     );
     workerEngine._appendDocumentPages(
       pdf,
@@ -260,7 +260,7 @@ class PdfDocumentEngine {
         <String, pw.ImageProvider>{};
     final pw.Document merged = pw.Document(
       title: batchTitle,
-      creator: 'pdf_export_print 1.4.0',
+      creator: 'pdf_export_print 1.5.1',
     );
     for (final entry in items) {
       workerEngine._appendDocumentPages(
@@ -394,7 +394,7 @@ class PdfDocumentEngine {
           }
           final pw.Document merged = pw.Document(
             title: batchTitle,
-            creator: 'pdf_export_print 1.4.0',
+            creator: 'pdf_export_print 1.5.1',
           );
           for (final entry in candidates) {
             _appendDocumentPages(
@@ -471,7 +471,7 @@ class PdfDocumentEngine {
 
         final pw.Document mergedHealthy = pw.Document(
           title: batchTitle,
-          creator: 'pdf_export_print 1.4.0',
+          creator: 'pdf_export_print 1.5.1',
         );
         for (final entry in healthyDocs) {
           _appendDocumentPages(
@@ -762,12 +762,6 @@ class PdfDocumentEngine {
         : null;
 
     final PrintWatermarkConfig? watermark = document.chrome.watermark;
-    final List<pw.Widget> bodyWidgets = PrintBlockRenderers.renderBlocks(
-      document.visibleBlocks,
-      ctx,
-      allowPageSplit: true,
-    );
-
     final int estimatedPages = _estimateRequiredMaxPages(
       document.visibleBlocks,
       effectiveSetup,
@@ -803,6 +797,13 @@ class PdfDocumentEngine {
               )
             : null,
         build: (pw.Context pageCtx) {
+          // 在 MultiPage.build(pageCtx) 内渲染以复用已加载字体的真实排版上下文做测高与超高单行切分。
+          final List<pw.Widget> bodyWidgets = PrintBlockRenderers.renderBlocks(
+            document.visibleBlocks,
+            ctx,
+            allowPageSplit: true,
+            measureContext: pageCtx,
+          );
           if (bodyWidgets.isEmpty) {
             return <pw.Widget>[
               pw.Center(
@@ -827,18 +828,64 @@ class PdfDocumentEngine {
     PrintPageSetup setup,
   ) {
     int totalRows = 0;
-    for (final PrintBlock block in blocks) {
-      if (block is PrintTableBlock) {
-        final int bandFactor =
-            block.overflowMode == PrintTableOverflowMode.splitBands
-                ? math.max(1, (block.columns.length / 8).ceil())
-                : 1;
-        totalRows += block.rows.length * bandFactor;
-      } else if (block is PrintApprovalBlock) {
-        totalRows += block.records.length;
+    int totalChars = 0;
+    void scan(List<PrintBlock> list, int depth) {
+      if (depth >= PrintBlockRenderers.maxNestingDepth) return;
+      for (final PrintBlock block in list) {
+        if (!block.visible) continue;
+        if (block is PrintTableBlock) {
+          final int bandFactor =
+              block.overflowMode == PrintTableOverflowMode.splitBands
+                  ? math.max(1, (block.columns.length / 8).ceil())
+                  : 1;
+          totalRows += block.rows.length * bandFactor;
+          for (final PrintTableRow row in block.rows) {
+            for (final PrintCellValue cell in row.cells.values) {
+              totalChars += cell.plainText.length;
+            }
+          }
+        } else if (block is PrintApprovalBlock) {
+          totalRows += block.records.length;
+          for (final PrintApprovalRecord rec in block.records) {
+            totalChars +=
+                rec.nodeName.length +
+                rec.approver.length +
+                (rec.opinion?.length ?? 0);
+          }
+        } else if (block is PrintGridBlock) {
+          totalRows += block.items.length;
+          for (final PrintGridItem item in block.items) {
+            totalChars += item.label.length + item.value.plainText.length;
+          }
+        } else if (block is PrintFooterBlock) {
+          for (final PrintFooterItem item in block.items) {
+            totalChars += item.label.length + item.value.plainText.length;
+          }
+          totalChars += block.declarationText?.length ?? 0;
+        } else if (block is PrintParagraphBlock) {
+          for (final PrintRichSpan span in block.spans) {
+            totalChars += span.text.length;
+          }
+        } else if (block is PrintSpanGridBlock) {
+          totalRows += block.rows.length;
+          for (final PrintSpanGridRow row in block.rows) {
+            for (final PrintSpanGridCell cell in row.cells) {
+              totalChars += cell.value.plainText.length;
+              if (cell.nestedBlocks != null && cell.nestedBlocks!.isNotEmpty) {
+                scan(cell.nestedBlocks!, depth + 1);
+              }
+            }
+          }
+        } else if (block is PrintRichHtmlBlock) {
+          scan(block.blocks, depth + 1);
+        }
       }
     }
-    final int estimated = (totalRows / 8).ceil() + 30;
+
+    scan(blocks, 0);
+    final int rowPages = (totalRows / 8).ceil();
+    final int charPages = (totalChars / 450).ceil();
+    final int estimated = math.max(rowPages, charPages) + 30;
     return math.max(setup.maxPages, estimated).clamp(20, 2000);
   }
 

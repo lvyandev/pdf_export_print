@@ -4,6 +4,7 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
 import '../ir/print_block.dart';
+import '../ir/print_cell.dart';
 import '../ir/print_page_chrome.dart';
 import '../ir/print_page_setup.dart';
 import '../theme/print_theme.dart';
@@ -184,6 +185,21 @@ class SpanGridRenderer {
     return (columnCount: totalCols, bands: bands);
   }
 
+  /// 在给定 [context] 与确定宽度 [maxWidth] 下测量组件自然高度（仅用于排版决策，不绘制）。
+  static double measureWidgetHeight(
+    pw.Widget widget,
+    pw.Context context,
+    double maxWidth,
+  ) {
+    final double safeWidth = maxWidth.isFinite && maxWidth > 0 ? maxWidth : 500.0;
+    widget.layout(
+      context,
+      pw.BoxConstraints(minWidth: safeWidth, maxWidth: safeWidth),
+      parentUsesSize: true,
+    );
+    return widget.box?.height ?? 0.0;
+  }
+
   /// 渲染 [PrintSpanGridBlock] 为可跨页（或嵌套内联）的 `package:pdf` 组件。
   static pw.Widget render({
     required PrintSpanGridBlock block,
@@ -199,6 +215,8 @@ class SpanGridRenderer {
     bool drawHorizontalLines = true,
     bool drawOuterBorder = true,
     int depth = 0,
+    pw.Context? measureContext,
+    double? maxBandHeight,
   }) {
     if (depth >= maxNestingDepth) {
       return pw.SizedBox();
@@ -224,114 +242,66 @@ class SpanGridRenderer {
         PrintThemeData.parseCssColor(block.borderColorHex) ??
         renderContext.theme.borderColor;
     final double borderWidth = renderContext.theme.borderWidth;
+    final bool wrapRoundedFrame =
+        block.roundedOuterBorder &&
+        block.showBorder &&
+        !block.collapseOuterBorder;
+    final double effectiveFontSize =
+        defaultFontSize ?? renderContext.theme.tableFontSize;
+
+    // 当开启跨页且具备测高上下文时，自动将单行超高（如数千字备注/审批意见）的纯文本带拆分为多段续行，
+    // 防止 pw.Table 单行超出页高引发 PdfTooBigPageException 或死循环。
+    final List<SpanGridBand> effectiveBands =
+        (allowPageSplit &&
+                measureContext != null &&
+                maxBandHeight != null &&
+                maxBandHeight > 0)
+            ? _splitOversizedRowBands(
+                bands: plan.bands,
+                columnWeights: weights,
+                block: block,
+                renderContext: renderContext,
+                nestedBlocksBuilder: nestedBlocksBuilder,
+                defaultFontSize: effectiveFontSize,
+                borderColor: borderColor,
+                borderWidth: borderWidth,
+                collapseOuterBorder:
+                    block.collapseOuterBorder || wrapRoundedFrame,
+                drawVerticalLines: drawVerticalLines,
+                drawHorizontalLines: drawHorizontalLines,
+                drawOuterBorder: drawOuterBorder,
+                depth: depth,
+                measureContext: measureContext,
+                maxBandHeight: maxBandHeight,
+              )
+            : plan.bands;
 
     final List<({SpanGridBand band, pw.Widget widget})> bandWidgets =
         <({SpanGridBand band, pw.Widget widget})>[];
 
-    for (int i = 0; i < plan.bands.length; i++) {
-      final SpanGridBand band = plan.bands[i];
+    for (int i = 0; i < effectiveBands.length; i++) {
+      final SpanGridBand band = effectiveBands[i];
       final bool isFirstBand = i == 0;
-      final bool isLastBand = i == plan.bands.length - 1;
-
-      final List<_BandCellItem> items = <_BandCellItem>[];
-      for (final SpanGridPlacedCell p in band.placedCells) {
-        final PrintSpanGridCell cell = p.cell;
-        final double padH =
-            cell.paddingHorizontal ?? renderContext.theme.cellPaddingHorizontal;
-        final double padL = cell.paddingLeft ?? padH;
-        final double padR = cell.paddingRight ?? padH;
-        final double padV =
-            cell.paddingVertical ??
-            (renderContext.pageSetup.fontScale == PrintFontScale.compact
-                ? renderContext.theme.cellPaddingVertical * 0.85
-                : renderContext.theme.cellPaddingVertical);
-
-        pw.Widget content;
-        if (cell.nestedBlocks != null &&
-            cell.nestedBlocks!.isNotEmpty &&
-            depth + 1 < maxNestingDepth) {
-          final List<pw.Widget> nestedWidgets = nestedBlocksBuilder(
-            cell.nestedBlocks!,
-            false,
-          );
-          content = pw.Column(
-            crossAxisAlignment: pw.CrossAxisAlignment.stretch,
-            mainAxisSize: pw.MainAxisSize.min,
-            children: nestedWidgets,
-          );
-        } else {
-          content = renderContext.buildCellWidget(
-            cell.value,
-            fontSize: defaultFontSize ?? renderContext.theme.tableFontSize,
-            defaultAlignment:
-                cell.alignment ??
-                (cell.isHeader
-                    ? PrintTextAlignment.center
-                    : PrintTextAlignment.left),
-            forceBold: cell.isHeader,
-            defaultColor:
-                PrintThemeData.parseCssColor(cell.textColorHex) ??
-                (cell.isHeader
-                    ? renderContext.theme.tableHeaderTextColor
-                    : renderContext.theme.textColor),
-          );
-        }
-
-        final pw.Widget padded = pw.Container(
-          alignment: renderContext.toPdfAlignment(
-            cell.alignment ??
-                (cell.isHeader
-                    ? PrintTextAlignment.center
-                    : PrintTextAlignment.left),
-            cell.verticalAlignment,
-          ),
-          padding: pw.EdgeInsets.fromLTRB(padL, padV, padR, padV),
-          child: content,
-        );
-
-        final PdfColor? bgColor =
-            PrintThemeData.parseCssColor(cell.backgroundColorHex) ??
-            (cell.isHeader ? renderContext.theme.tableHeaderBgColor : null);
-
-        items.add(
-          _BandCellItem(
-            placed: p,
-            widget: padded,
-            backgroundColor: bgColor,
-            hasBorder: block.showBorder && cell.hasBorder,
-            borderColor:
-                PrintThemeData.parseCssColor(cell.borderColorHex) ?? borderColor,
-          ),
-        );
-      }
-
-      final bool wrapRoundedFrame =
-          block.roundedOuterBorder &&
-          block.showBorder &&
-          !block.collapseOuterBorder;
-      final pw.Widget bandWidget = _SpanGridBandWidget(
+      final bool isLastBand = i == effectiveBands.length - 1;
+      final pw.Widget bandWidget = _buildBandWidget(
+        band: band,
         columnWeights: weights,
-        rowCount: band.rowCount,
-        minRowHeights: band.minRowHeights,
-        items: items,
-        defaultBorderColor: borderColor,
+        block: block,
+        renderContext: renderContext,
+        nestedBlocksBuilder: nestedBlocksBuilder,
+        defaultFontSize: effectiveFontSize,
+        borderColor: borderColor,
         borderWidth: borderWidth,
-        showBorder: block.showBorder,
         collapseOuterBorder: block.collapseOuterBorder || wrapRoundedFrame,
         isFirstBand: isFirstBand,
         isLastBand: isLastBand,
         drawVerticalLines: drawVerticalLines,
         drawHorizontalLines: drawHorizontalLines,
         drawOuterBorder: drawOuterBorder,
+        depth: depth,
       );
-
       bandWidgets.add((band: band, widget: bandWidget));
     }
-
-    final bool wrapRoundedFrame =
-        block.roundedOuterBorder &&
-        block.showBorder &&
-        !block.collapseOuterBorder;
 
     if (!allowPageSplit) {
       final pw.Widget col = pw.Column(
@@ -375,6 +345,487 @@ class SpanGridRenderer {
     }
 
     return table;
+  }
+
+  static _SpanGridBandWidget _buildBandWidget({
+    required SpanGridBand band,
+    required List<double> columnWeights,
+    required PrintSpanGridBlock block,
+    required PrintRenderContext renderContext,
+    required List<pw.Widget> Function(
+      List<PrintBlock> nestedBlocks,
+      bool allowPageSplit,
+    )
+    nestedBlocksBuilder,
+    required double defaultFontSize,
+    required PdfColor borderColor,
+    required double borderWidth,
+    required bool collapseOuterBorder,
+    required bool isFirstBand,
+    required bool isLastBand,
+    required bool drawVerticalLines,
+    required bool drawHorizontalLines,
+    required bool drawOuterBorder,
+    required int depth,
+  }) {
+    final List<_BandCellItem> items = <_BandCellItem>[];
+    for (final SpanGridPlacedCell p in band.placedCells) {
+      final PrintSpanGridCell cell = p.cell;
+      final double padH =
+          cell.paddingHorizontal ?? renderContext.theme.cellPaddingHorizontal;
+      final double padL = cell.paddingLeft ?? padH;
+      final double padR = cell.paddingRight ?? padH;
+      final double padV =
+          cell.paddingVertical ??
+          (renderContext.pageSetup.fontScale == PrintFontScale.compact
+              ? renderContext.theme.cellPaddingVertical * 0.85
+              : renderContext.theme.cellPaddingVertical);
+
+      pw.Widget content;
+      if (cell.nestedBlocks != null &&
+          cell.nestedBlocks!.isNotEmpty &&
+          depth + 1 < maxNestingDepth) {
+        final List<pw.Widget> nestedWidgets = nestedBlocksBuilder(
+          cell.nestedBlocks!,
+          false,
+        );
+        content = pw.Column(
+          crossAxisAlignment: pw.CrossAxisAlignment.stretch,
+          mainAxisSize: pw.MainAxisSize.min,
+          children: nestedWidgets,
+        );
+      } else {
+        content = renderContext.buildCellWidget(
+          cell.value,
+          fontSize: defaultFontSize,
+          defaultAlignment:
+              cell.alignment ??
+              (cell.isHeader
+                  ? PrintTextAlignment.center
+                  : PrintTextAlignment.left),
+          forceBold: cell.isHeader,
+          defaultColor:
+              PrintThemeData.parseCssColor(cell.textColorHex) ??
+              (cell.isHeader
+                  ? renderContext.theme.tableHeaderTextColor
+                  : renderContext.theme.textColor),
+        );
+      }
+
+      final pw.Widget padded = pw.Container(
+        alignment: renderContext.toPdfAlignment(
+          cell.alignment ??
+              (cell.isHeader
+                  ? PrintTextAlignment.center
+                  : PrintTextAlignment.left),
+          cell.verticalAlignment,
+        ),
+        padding: pw.EdgeInsets.fromLTRB(padL, padV, padR, padV),
+        child: content,
+      );
+
+      final PdfColor? bgColor =
+          PrintThemeData.parseCssColor(cell.backgroundColorHex) ??
+          (cell.isHeader ? renderContext.theme.tableHeaderBgColor : null);
+
+      items.add(
+        _BandCellItem(
+          placed: p,
+          widget: padded,
+          backgroundColor: bgColor,
+          hasBorder: block.showBorder && cell.hasBorder,
+          borderColor:
+              PrintThemeData.parseCssColor(cell.borderColorHex) ?? borderColor,
+        ),
+      );
+    }
+
+    return _SpanGridBandWidget(
+      columnWeights: columnWeights,
+      rowCount: band.rowCount,
+      minRowHeights: band.minRowHeights,
+      items: items,
+      defaultBorderColor: borderColor,
+      borderWidth: borderWidth,
+      showBorder: block.showBorder,
+      collapseOuterBorder: collapseOuterBorder,
+      isFirstBand: isFirstBand,
+      isLastBand: isLastBand,
+      drawVerticalLines: drawVerticalLines,
+      drawHorizontalLines: drawHorizontalLines,
+      drawOuterBorder: drawOuterBorder,
+    );
+  }
+
+  static List<SpanGridBand> _splitOversizedRowBands({
+    required List<SpanGridBand> bands,
+    required List<double> columnWeights,
+    required PrintSpanGridBlock block,
+    required PrintRenderContext renderContext,
+    required List<pw.Widget> Function(
+      List<PrintBlock> nestedBlocks,
+      bool allowPageSplit,
+    )
+    nestedBlocksBuilder,
+    required double defaultFontSize,
+    required PdfColor borderColor,
+    required double borderWidth,
+    required bool collapseOuterBorder,
+    required bool drawVerticalLines,
+    required bool drawHorizontalLines,
+    required bool drawOuterBorder,
+    required int depth,
+    required pw.Context measureContext,
+    required double maxBandHeight,
+  }) {
+    final double contentWidth =
+        renderContext.pageSetup.toPdfPageFormat().availableWidth;
+    final double weightSum = columnWeights.fold<double>(
+      0.0,
+      (double a, double b) => a + b,
+    );
+    final double safeWeightSum = weightSum > 0 ? weightSum : 1.0;
+
+    // 预扣重复表头高度，确保拆出的每一段续行连同重复表头都能稳稳放进单页可用空间。
+    double headerHeight = 0.0;
+    if (block.repeatHeader) {
+      for (int i = 0; i < bands.length; i++) {
+        if (!bands[i].isHeader) continue;
+        final _SpanGridBandWidget headerWidget = _buildBandWidget(
+          band: bands[i],
+          columnWeights: columnWeights,
+          block: block,
+          renderContext: renderContext,
+          nestedBlocksBuilder: nestedBlocksBuilder,
+          defaultFontSize: defaultFontSize,
+          borderColor: borderColor,
+          borderWidth: borderWidth,
+          collapseOuterBorder: collapseOuterBorder,
+          isFirstBand: i == 0,
+          isLastBand: i == bands.length - 1,
+          drawVerticalLines: drawVerticalLines,
+          drawHorizontalLines: drawHorizontalLines,
+          drawOuterBorder: drawOuterBorder,
+          depth: depth,
+        );
+        headerHeight += measureWidgetHeight(
+          headerWidget,
+          measureContext,
+          contentWidth,
+        );
+      }
+    }
+
+    final double maxDataBandHeight = math.max(96.0, maxBandHeight - headerHeight);
+    final List<SpanGridBand> result = <SpanGridBand>[];
+
+    for (int i = 0; i < bands.length; i++) {
+      final SpanGridBand band = bands[i];
+      if (band.isHeader || band.rowCount != 1) {
+        result.add(band);
+        continue;
+      }
+
+      final _SpanGridBandWidget candidate = _buildBandWidget(
+        band: band,
+        columnWeights: columnWeights,
+        block: block,
+        renderContext: renderContext,
+        nestedBlocksBuilder: nestedBlocksBuilder,
+        defaultFontSize: defaultFontSize,
+        borderColor: borderColor,
+        borderWidth: borderWidth,
+        collapseOuterBorder: collapseOuterBorder,
+        isFirstBand: i == 0,
+        isLastBand: i == bands.length - 1,
+        drawVerticalLines: drawVerticalLines,
+        drawHorizontalLines: drawHorizontalLines,
+        drawOuterBorder: drawOuterBorder,
+        depth: depth,
+      );
+      final double measuredH = measureWidgetHeight(
+        candidate,
+        measureContext,
+        contentWidth,
+      );
+      if (measuredH <= maxDataBandHeight) {
+        result.add(band);
+        continue;
+      }
+
+      final List<SpanGridBand> splitBands = _splitSingleOversizedBand(
+        band: band,
+        columnWeights: columnWeights,
+        safeWeightSum: safeWeightSum,
+        contentWidth: contentWidth,
+        renderContext: renderContext,
+        defaultFontSize: defaultFontSize,
+        measureContext: measureContext,
+        maxDataBandHeight: maxDataBandHeight,
+      );
+      result.addAll(splitBands);
+    }
+    return result;
+  }
+
+  static List<SpanGridBand> _splitSingleOversizedBand({
+    required SpanGridBand band,
+    required List<double> columnWeights,
+    required double safeWeightSum,
+    required double contentWidth,
+    required PrintRenderContext renderContext,
+    required double defaultFontSize,
+    required pw.Context measureContext,
+    required double maxDataBandHeight,
+  }) {
+    final int colCount = columnWeights.length;
+    final List<double> colOffsets = List<double>.filled(colCount + 1, 0.0);
+    for (int c = 0; c < colCount; c++) {
+      colOffsets[c + 1] =
+          colOffsets[c] + contentWidth * (columnWeights[c] / safeWeightSum);
+    }
+
+    // 检查各单元格是否含可拆分长文本；记录每个单元格的剩余文本指针。
+    final List<String?> remainingText = List<String?>.filled(
+      band.placedCells.length,
+      null,
+    );
+    bool hasSplittableText = false;
+    for (int i = 0; i < band.placedCells.length; i++) {
+      final PrintSpanGridCell cell = band.placedCells[i].cell;
+      if ((cell.nestedBlocks == null || cell.nestedBlocks!.isEmpty) &&
+          cell.value is PrintTextCell) {
+        final String raw = (cell.value as PrintTextCell).text;
+        if (raw.length > 1) {
+          remainingText[i] = raw;
+          hasSplittableText = true;
+        }
+      }
+    }
+    if (!hasSplittableText) {
+      return <SpanGridBand>[band];
+    }
+
+    double measureTextCellHeight(
+      SpanGridPlacedCell placed,
+      PrintTextCell textCell,
+      String text,
+    ) {
+      final PrintSpanGridCell cell = placed.cell;
+      final double padH =
+          cell.paddingHorizontal ?? renderContext.theme.cellPaddingHorizontal;
+      final double padL = cell.paddingLeft ?? padH;
+      final double padR = cell.paddingRight ?? padH;
+      final double padV =
+          cell.paddingVertical ??
+          (renderContext.pageSetup.fontScale == PrintFontScale.compact
+              ? renderContext.theme.cellPaddingVertical * 0.85
+              : renderContext.theme.cellPaddingVertical);
+      final int startCol = placed.col.clamp(0, colCount - 1);
+      final int endCol = (placed.col + placed.colSpan).clamp(
+        startCol + 1,
+        colCount,
+      );
+      final double cellWidth = colOffsets[endCol] - colOffsets[startCol];
+      final pw.Widget probe = pw.Container(
+        padding: pw.EdgeInsets.fromLTRB(padL, padV, padR, padV),
+        child: renderContext.buildCellWidget(
+          PrintTextCell(
+            text,
+            alignment: textCell.alignment,
+            bold: textCell.bold,
+            colorHex: textCell.colorHex,
+          ),
+          fontSize: defaultFontSize,
+          defaultAlignment: cell.alignment ?? PrintTextAlignment.left,
+          forceBold: cell.isHeader,
+          defaultColor:
+              PrintThemeData.parseCssColor(cell.textColorHex) ??
+              renderContext.theme.textColor,
+        ),
+      );
+      return measureWidgetHeight(probe, measureContext, cellWidth);
+    }
+
+    String takeFittingPrefix(
+      SpanGridPlacedCell placed,
+      PrintTextCell textCell,
+      String source,
+      double maxHeight,
+    ) {
+      if (source.isEmpty ||
+          measureTextCellHeight(placed, textCell, source) <= maxHeight) {
+        return source;
+      }
+      // 使用 rune 索引二分查找，杜绝拆分 Emoji / 增补字符代理对。
+      final List<int> runeEndOffsets = <int>[];
+      int offset = 0;
+      for (final int rune in source.runes) {
+        offset += rune > 0xFFFF ? 2 : 1;
+        runeEndOffsets.add(offset);
+      }
+      int lo = 1;
+      int hi = runeEndOffsets.length;
+      int best = 1;
+      while (lo <= hi) {
+        final int mid = (lo + hi) >> 1;
+        final String candidate = source.substring(0, runeEndOffsets[mid - 1]);
+        final double h = measureTextCellHeight(placed, textCell, candidate);
+        if (h <= maxHeight) {
+          best = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      int cutIdx = runeEndOffsets[best - 1];
+      if (best < runeEndOffsets.length) {
+        // 优先在末段换行符或句号/逗号/空白处优雅断段，避免硬切断单词或短语。
+        final int minPreferred = (cutIdx * 0.6).floor();
+        final String window = source.substring(minPreferred, cutIdx);
+        int preferredOffset = window.lastIndexOf('\n');
+        if (preferredOffset < 0) {
+          for (int k = window.length - 1; k >= 0; k--) {
+            final String ch = window[k];
+            if (ch == '。' ||
+                ch == '；' ||
+                ch == '！' ||
+                ch == '？' ||
+                ch == '，' ||
+                ch == '、' ||
+                ch == ' ') {
+              preferredOffset = k;
+              break;
+            }
+          }
+        }
+        if (preferredOffset >= 0) {
+          cutIdx = minPreferred + preferredOffset + 1;
+        }
+      }
+      return source.substring(0, cutIdx);
+    }
+
+    final List<SpanGridBand> chunks = <SpanGridBand>[];
+    const int maxChunks = 200;
+    final double targetHeight = math.max(48.0, maxDataBandHeight - 4.0);
+
+    for (int chunkIdx = 0; chunkIdx < maxChunks; chunkIdx++) {
+      bool anyLeft = false;
+      final List<SpanGridPlacedCell> chunkCells = <SpanGridPlacedCell>[];
+
+      for (int i = 0; i < band.placedCells.length; i++) {
+        final SpanGridPlacedCell placed = band.placedCells[i];
+        final PrintSpanGridCell cell = placed.cell;
+        final String? left = remainingText[i];
+
+        if (left != null) {
+          final PrintTextCell originalText = cell.value as PrintTextCell;
+          if (left.isEmpty) {
+            chunkCells.add(
+              SpanGridPlacedCell(
+                row: 0,
+                col: placed.col,
+                colSpan: placed.colSpan,
+                rowSpan: 1,
+                cell: _copyCellWithValue(cell, const PrintTextCell('')),
+              ),
+            );
+          } else {
+            final double fullH = measureTextCellHeight(
+              placed,
+              originalText,
+              left,
+            );
+            if (fullH <= targetHeight && chunkIdx == 0) {
+              // 正常短文本列仅在第 0 段完整显示，续行留空。
+              chunkCells.add(placed);
+              remainingText[i] = '';
+            } else {
+              final String piece = takeFittingPrefix(
+                placed,
+                originalText,
+                left,
+                targetHeight,
+              );
+              final String nextLeft = left.substring(piece.length);
+              remainingText[i] = nextLeft;
+              if (nextLeft.isNotEmpty) {
+                anyLeft = true;
+              }
+              chunkCells.add(
+                SpanGridPlacedCell(
+                  row: 0,
+                  col: placed.col,
+                  colSpan: placed.colSpan,
+                  rowSpan: 1,
+                  cell: _copyCellWithValue(
+                    cell,
+                    PrintTextCell(
+                      piece,
+                      alignment: originalText.alignment,
+                      bold: originalText.bold,
+                      colorHex: originalText.colorHex,
+                    ),
+                  ),
+                ),
+              );
+            }
+          }
+        } else if (chunkIdx == 0) {
+          chunkCells.add(placed);
+        } else {
+          chunkCells.add(
+            SpanGridPlacedCell(
+              row: 0,
+              col: placed.col,
+              colSpan: placed.colSpan,
+              rowSpan: 1,
+              cell: _copyCellWithValue(cell, const PrintTextCell('')),
+            ),
+          );
+        }
+      }
+
+      chunks.add(
+        SpanGridBand(
+          startRow: band.startRow,
+          endRow: band.startRow,
+          isHeader: false,
+          minRowHeights: chunkIdx == 0 ? band.minRowHeights : const <double>[0],
+          placedCells: chunkCells,
+        ),
+      );
+
+      if (!anyLeft) {
+        break;
+      }
+    }
+
+    return chunks;
+  }
+
+  static PrintSpanGridCell _copyCellWithValue(
+    PrintSpanGridCell source,
+    PrintCellValue value,
+  ) {
+    return PrintSpanGridCell(
+      value: value,
+      colSpan: source.colSpan,
+      rowSpan: source.rowSpan,
+      backgroundColorHex: source.backgroundColorHex,
+      textColorHex: source.textColorHex,
+      borderColorHex: source.borderColorHex,
+      hasBorder: source.hasBorder,
+      alignment: source.alignment,
+      verticalAlignment: source.verticalAlignment,
+      paddingHorizontal: source.paddingHorizontal,
+      paddingLeft: source.paddingLeft,
+      paddingRight: source.paddingRight,
+      paddingVertical: source.paddingVertical,
+      isHeader: source.isHeader,
+      nestedBlocks: source.nestedBlocks,
+    );
   }
 }
 

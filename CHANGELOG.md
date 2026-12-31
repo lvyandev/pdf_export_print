@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.5.1] - 2026-12-31
+
+### 🐛 修复长文本小表/主表/页脚触发 `PdfException: Widget won't fit into the page` 崩溃
+- **先测高再决定是否整块防拆页（`PrintBlockRenderers`）**：
+  - 将 `PrintBlockRenderers.renderBlocks` 移入 `pw.MultiPage.build(pageCtx)` 回调内执行，使排版阶段直接复用已加载字体的真实 `pw.Context` 测高；
+  - `_renderGrid`（`<= 6` 行）、`_renderTableBand`（`<= 5` 行，含委托渲染的 `PrintApprovalBlock`）与 `_renderFooter` 不再仅凭行数盲目锁死 `_KeepTogether` / `allowPageSplit: false`，当实测高度超过单页安全阈值（`min(availH - 84, availH * 0.78)`）时自动降级为可跨页排版（子表自动将标题纳入 `repeat` 表头带）。
+- **超高单行纯文本安全跨页续行（`SpanGridRenderer`）**：
+  - 新增 `SpanGridRenderer.measureWidgetHeight` 与 `_splitOversizedRowBands`，当单行非表头单元格（如数千字备注/审批意见）实测高度超出扣除重复表头后的可用页高时，按 Unicode Rune 边界（绝不撕裂 Emoji 代理对，优先在换行符或中文标点断段）将长 `PrintTextCell` 拆为多段续行，彻底杜绝 `pw.Table` 零进展 `PdfTooBigPageException` 或死循环。
+- **动态页数上限覆盖长文本（`PdfDocumentEngine`）**：
+  - `_estimateRequiredMaxPages` 递归统计 `PrintTableBlock` / `PrintGridBlock` / `PrintApprovalBlock` / `PrintFooterBlock` / `PrintParagraphBlock` / `PrintSpanGridBlock` / `PrintRichHtmlBlock` 的文本字符总数，避免少量行但超长文本单据触碰默认 `maxPages` 上限。
+- **同步修正 `PdfDocumentEngine` 内置 `creator` 元数据版本号为 `pdf_export_print 1.5.1`**。
+
 ## [1.5.0] - 2026-12-30
 
 ### 🔒 安全红线、防炸弹 DoS 与全链路鲁棒性加固
